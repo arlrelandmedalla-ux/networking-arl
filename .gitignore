@@ -1,0 +1,6 @@
+node_modules/
+.env
+.env.*
+tracker.db
+tracker.db-shm
+tracker.db-wal

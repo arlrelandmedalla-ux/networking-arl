@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QR Area Tracker</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>QR Area Tracker</h1>
+  </header>
+
+  <main>
+    <section id="user-view" class="view">
+      <div id="welcome-card" class="card user-card">
+        <p class="eyebrow">Welcome</p>
+        <h2>Continue with your email</h2>
+        <p class="muted">Enter your email address to continue.</p>
+        <form id="email-form">
+          <label for="email">Email address</label>
+          <input id="email" name="email" type="email" maxlength="254" autocomplete="email" required placeholder="you@example.com">
+          <button class="primary" type="submit">Continue</button>
+        </form>
+        <p id="email-message" class="message" role="alert"></p>
+      </div>
+      <div id="registration-card" class="card user-card hidden">
+        <p class="eyebrow">Visitor registration</p>
+        <h2>Get your area QR code</h2>
+        <p class="muted">Enter your name to register. Show your QR code to the admin for time in and time out.</p>
+        <form id="register-form">
+          <label for="name">Your name</label>
+          <input id="name" name="name" maxlength="100" required placeholder="e.g. Alex Rivera">
+          <button class="primary" type="submit">Generate QR code</button>
+        </form>
+        <div id="qr-result" class="qr-result hidden">
+          <img id="qr-image" alt="Your daily area QR code">
+          <p id="qr-caption"></p>
+          <a id="download-qr" class="secondary download-button" href="#" download>
+            <svg class="download-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3v12m0 0 5-5m-5 5-5-5M4 19v2h16v-2"></path>
+            </svg>
+            <span>Download QR code</span>
+          </a>
+          <button id="done-button" class="secondary done-button" type="button">Done</button>
+        </div>
+        <p id="user-message" class="message" role="status"></p>
+      </div>
+    </section>
+
+    <section id="admin-view" class="view hidden">
+      <div id="login-card" class="card narrow">
+        <p class="eyebrow">Restricted access</p><h2>Admin login</h2>
+        <form id="login-form">
+          <label for="admin-email">Email address</label><input id="admin-email" type="email" readonly autocomplete="username">
+          <label for="password">Password</label>
+          <div class="password-field">
+            <input id="password" type="password" required autocomplete="current-password">
+            <button id="toggle-password" class="password-toggle" type="button" aria-label="Show password" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2.5 12s3.4-6 9.5-6 9.5 6 9.5 6-3.4 6-9.5 6-9.5-6-9.5-6Z"></path>
+                <circle cx="12" cy="12" r="2.5"></circle>
+                <path class="eye-slash hidden" d="m4 4 16 16"></path>
+              </svg>
+            </button>
+          </div>
+          <button class="primary" type="submit">Sign in</button>
+        </form><p id="login-message" class="message" role="alert"></p>
+      </div>
+      <div id="dashboard" class="hidden">
+        <div class="admin-layout">
+          <aside class="admin-sidebar">
+            <p class="sidebar-title">Admin</p>
+            <button class="side-nav active" data-panel="home-panel">⌂ <span>Home</span></button>
+            <button class="side-nav" data-panel="scanner-panel">▣ <span>Scanner</span></button>
+            <button class="side-nav" data-panel="records-panel">▤ <span>Records</span></button>
+            <button id="logout-button" class="side-nav sign-out">↪ <span>Sign out</span></button>
+          </aside>
+          <div class="admin-content">
+            <section id="home-panel" class="admin-panel">
+              <div class="dashboard-heading"><div><p class="eyebrow">Daily overview</p><h2>Home</h2></div><span id="last-updated" class="muted"></span></div>
+              <div class="card">
+                <h3>IP Address and Area Mapping</h3>
+                <form id="router-form" class="router-form">
+                  <div id="router-inputs"><div class="router-row"><input class="router-ip" placeholder="192.168.1.2" aria-label="IP address" required><input class="area-name" placeholder="Area 1" aria-label="Area name" required><button class="remove-row" type="button" aria-label="Remove row">×</button></div></div>
+                  <div class="form-actions"><button id="add-router-row" class="secondary" type="button">+ Add another</button><button class="primary" type="submit">Save mappings</button></div>
+                </form>
+                <ul id="router-list" class="mapping-list"></ul><p id="router-message" class="message" role="status"></p>
+              </div>
+              <div class="card">
+                <div class="table-heading"><div><h3>Today's live tracking</h3><p class="muted">Admin scans record time in and time out. Active visits refresh every 10 seconds.</p></div></div>
+                <div class="table-wrap"><table><thead><tr><th>Visitor ID</th><th>Name</th><th>Current area</th><th>Client IP seen by server</th><th>Time in</th><th>Time out</th></tr></thead><tbody id="active-users"><tr><td colspan="6" class="empty">No active visits.</td></tr></tbody></table></div>
+              </div>
+            </section>
+            <section id="scanner-panel" class="admin-panel hidden">
+              <div class="dashboard-heading"><div><p class="eyebrow">QR check-in</p><h2>Scanner</h2></div></div>
+              <div class="card scanner-card">
+                <p class="muted">Each scan switches between time in and time out. Scanning again after time out starts a new visit record.</p>
+                <div id="qr-reader"></div>
+                <button id="start-camera" class="primary camera-button" type="button">Open camera</button>
+                <form id="scan-form" class="scan-form"><label for="scan-token">QR token or QR URL</label><input id="scan-token" placeholder="Paste token or URL"><button class="primary" type="submit">Confirm scan</button></form>
+                <p id="scan-message" class="message" role="status"></p>
+              </div>
+            </section>
+            <section id="records-panel" class="admin-panel hidden">
+              <div class="dashboard-heading"><div><p class="eyebrow">History</p><h2>Records</h2></div></div>
+              <div class="card">
+                <form id="records-form" class="records-filter"><label for="records-date">Select date</label><input id="records-date" type="date" required><button class="primary" type="submit">View selected date</button><button id="all-records" class="secondary" type="button">All records</button></form>
+                <p id="records-message" class="message" role="status"></p>
+                <div class="table-wrap"><table><thead><tr><th>Visit ID</th><th>Name</th><th>Area</th><th>Time in</th><th>Time out</th><th>Action</th></tr></thead><tbody id="records-table"><tr><td colspan="6" class="empty">Choose a date or view all records.</td></tr></tbody></table></div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+  <script src="/app.js" defer></script>
+</body>
+</html>
