@@ -106,9 +106,10 @@ $('#register-form').addEventListener('submit', async (event) => {
 function showQrResult(registration) {
   $('#name').value = registration.name;
   const qrUrl = `/api/qr/${encodeURIComponent(registration.token)}.png`;
-  $('#qr-image').src = qrUrl;
+  const qrImage = registration.qrImageData || qrUrl;
+  $('#qr-image').src = qrImage;
   const safeName = registration.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'visitor';
-  $('#download-qr').href = `${qrUrl}?download=1`;
+  $('#download-qr').href = registration.qrImageData ? qrImage : `${qrUrl}?download=1`;
   $('#download-qr').download = `area-qr-${safeName}.png`;
   $('#qr-caption').textContent = `${registration.name} · ID ${registration.id} · Valid until midnight`;
   $('#register-form').classList.add('hidden');

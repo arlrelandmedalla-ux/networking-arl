@@ -222,11 +222,12 @@ function nextLocalMidnight() {
   return new Date(timestamp);
 }
 
-function qrResponse(user) {
+async function qrResponse(user) {
   return {
     id: user.id,
     name: user.name,
     token: user.qr_token,
+    qrImageData: await QRCode.toDataURL(user.qr_token, { width: 240, margin: 2 }),
     expiresAt: nextLocalMidnight().toISOString()
   };
 }
@@ -261,7 +262,7 @@ app.post('/api/register', asyncRoute(async (request, response) => {
   }
 
   updateVisitorLocation(user.id, dailyKey, ip);
-  response.status(created ? 201 : 200).json(qrResponse(user));
+  response.status(created ? 201 : 200).json(await qrResponse(user));
 }));
 
 app.get('/api/qr/:token.png', (request, response) => {
@@ -305,7 +306,7 @@ app.post('/api/admin/scan', requireAdmin, (request, response) => {
 
 app.get('/api/admin/me', (request, response) => response.json({ authenticated: Boolean(request.session.adminId) }));
 
-app.post('/api/access', (request, response) => {
+app.post('/api/access', asyncRoute(async (request, response) => {
   const email = String(request.body.email || '').trim().toLowerCase();
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return response.status(400).json({ error: 'Enter a valid email address.' });
@@ -315,8 +316,8 @@ app.post('/api/access', (request, response) => {
   const user = database.prepare('SELECT id, name, qr_token, daily_key FROM users WHERE email = ? AND daily_key = ?').get(email, currentDayKey());
   if (!user) return response.json({ requiresPassword: false });
   updateVisitorLocation(user.id, user.daily_key, getClientIp(request));
-  response.json({ requiresPassword: false, registration: qrResponse(user) });
-});
+  response.json({ requiresPassword: false, registration: await qrResponse(user) });
+}));
 
 app.post('/api/visitor/heartbeat', (request, response) => {
   const token = String(request.body.token || '');
