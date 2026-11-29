@@ -6,12 +6,15 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "test": "node --test",
+    "migrate:firestore": "node scripts/migrate-sqlite-to-firestore.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "cookie-session": "^2.1.1",
     "express": "^4.21.2",
+    "firebase-admin": "^14.5.1",
     "qrcode": "^1.5.4"
   }
 }

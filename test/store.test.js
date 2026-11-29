@@ -1,0 +1,57 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const bcrypt = require('bcryptjs');
+const { createSqliteStore, initializeSqlite, userDocumentId } = require('../store');
+
+test('SQLite store supports visitor registration, tracking, records, and admin setup', async (t) => {
+  const database = initializeSqlite(':memory:');
+  t.after(() => database.close());
+  const store = createSqliteStore(database);
+
+  await store.initializeAdmin('admin@example.com', 'test-password');
+  const admin = await store.getAdminByEmail('admin@example.com');
+  assert.ok(bcrypt.compareSync('test-password', admin.password_hash));
+
+  await store.addRouter('192.168.1.25', 'Library');
+  await assert.rejects(
+    store.addRouter('192.168.1.25', 'Duplicate'),
+    (error) => error.code === 'ROUTER_EXISTS'
+  );
+
+  const registration = {
+    name: 'Test Visitor',
+    email: 'visitor@example.com',
+    dailyKey: '2025-01-02',
+    token: 'test-visitor-token',
+    ip: '192.168.1.25'
+  };
+  const first = await store.createOrGetVisitor(registration);
+  assert.equal(first.created, true);
+  assert.equal(first.user.name, registration.name);
+
+  const returning = await store.createOrGetVisitor({ ...registration, name: 'Changed Name', token: 'unused-token' });
+  assert.equal(returning.created, false);
+  assert.equal(returning.user.qr_token, registration.token);
+  assert.equal((await store.getUserByEmailDay(registration.email, registration.dailyKey)).current_area, 'Library');
+  assert.equal((await store.getUserByToken(registration.token)).current_ip, registration.ip);
+
+  const timeIn = await store.toggleVisit(registration.token, registration.dailyKey);
+  assert.equal(timeIn.action, 'time_in');
+  assert.equal((await store.listActiveUsers(registration.dailyKey)).length, 1);
+  const timeOut = await store.toggleVisit(registration.token, registration.dailyKey);
+  assert.equal(timeOut.action, 'time_out');
+
+  const records = await store.listRecords('2025-01-03', 'all');
+  assert.equal(records.length, 1);
+  assert.equal(records[0].name, registration.name);
+  assert.ok(records[0].timeOut);
+  assert.equal(await store.deleteVisit(timeIn.visitId), true);
+  assert.equal(await store.deleteVisit(timeIn.visitId), false);
+});
+
+test('user document IDs are stable and do not expose email addresses', () => {
+  const first = userDocumentId('visitor@example.com', '2025-01-02', 3);
+  assert.equal(first, userDocumentId('visitor@example.com', '2025-01-02', 99));
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.equal(userDocumentId('', null, 3), 'legacy-3');
+});
