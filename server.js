@@ -28,7 +28,7 @@ const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
 const adminEmail = String(process.env.ADMIN_EMAIL || 'arlrelandm@gmail.com').trim().toLowerCase();
 const adminPassword = process.env.ADMIN_PASSWORD;
 const databasePath = process.env.VERCEL
-  ? path.join(process.env.TMPDIR || '/tmp', 'tracker.db')
+  ? '/tmp/tracker.db'
   : path.join(__dirname, 'tracker.db');
 const database = new DatabaseSync(databasePath);
 
