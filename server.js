@@ -1,7 +1,7 @@
 const path = require('node:path');
 const crypto = require('node:crypto');
 const express = require('express');
-const session = require('express-session');
+const cookieSession = require('cookie-session');
 const bcrypt = require('bcryptjs');
 const { DatabaseSync } = require('node:sqlite');
 const QRCode = require('qrcode');
@@ -27,6 +27,10 @@ const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
 });
 const adminEmail = String(process.env.ADMIN_EMAIL || 'arlrelandm@gmail.com').trim().toLowerCase();
 const adminPassword = process.env.ADMIN_PASSWORD;
+const sessionSecret = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+if (process.env.VERCEL && !process.env.SESSION_SECRET) {
+  console.warn('SESSION_SECRET is not set; admin sessions may not survive Vercel instance changes.');
+}
 const databasePath = process.env.VERCEL
   ? '/tmp/tracker.db'
   : path.join(__dirname, 'tracker.db');
@@ -149,11 +153,12 @@ if (admin && adminPassword) {
 
 app.use(express.json({ limit: '100kb' }));
 app.use(express.urlencoded({ extended: false }));
-app.use(session({
-  secret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
-  resave: false,
-  saveUninitialized: false,
-  cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' }
+app.use(cookieSession({
+  name: 'qr-area-session',
+  keys: [sessionSecret],
+  httpOnly: true,
+  sameSite: 'lax',
+  secure: process.env.NODE_ENV === 'production'
 }));
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -347,7 +352,8 @@ app.post('/api/admin/login', (request, response) => {
 });
 
 app.post('/api/admin/logout', requireAdmin, (request, response) => {
-  request.session.destroy(() => response.json({ ok: true }));
+  request.session = null;
+  response.json({ ok: true });
 });
 
 app.get('/api/admin/routers', requireAdmin, (request, response) => {
