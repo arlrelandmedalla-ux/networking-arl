@@ -36,6 +36,8 @@ const databasePath = process.env.VERCEL
   : path.join(__dirname, 'tracker.db');
 const database = new DatabaseSync(databasePath);
 
+if (process.env.VERCEL || process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
+
 database.exec('PRAGMA journal_mode = WAL');
 database.exec(`
   CREATE TABLE IF NOT EXISTS users (
