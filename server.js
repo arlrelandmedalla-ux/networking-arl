@@ -27,7 +27,10 @@ const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
 });
 const adminEmail = String(process.env.ADMIN_EMAIL || 'arlrelandm@gmail.com').trim().toLowerCase();
 const adminPassword = process.env.ADMIN_PASSWORD;
-const database = new DatabaseSync(path.join(__dirname, 'tracker.db'));
+const databasePath = process.env.VERCEL
+  ? path.join(process.env.TMPDIR || '/tmp', 'tracker.db')
+  : path.join(__dirname, 'tracker.db');
+const database = new DatabaseSync(databasePath);
 
 database.exec('PRAGMA journal_mode = WAL');
 database.exec(`
@@ -130,14 +133,17 @@ if (!admin) {
   if (admin) {
     database.prepare('UPDATE admins SET username = ? WHERE id = ?').run(adminEmail, admin.id);
   } else {
-    if (!adminPassword) throw new Error('Set ADMIN_PASSWORD before starting the server for the first time.');
-    const result = database.prepare('INSERT INTO admins (username, password_hash) VALUES (?, ?)')
-      .run(adminEmail, bcrypt.hashSync(adminPassword, 12));
-    admin = { id: result.lastInsertRowid };
-    console.log(`Created admin "${adminEmail}".`);
+    if (adminPassword) {
+      const result = database.prepare('INSERT INTO admins (username, password_hash) VALUES (?, ?)')
+        .run(adminEmail, bcrypt.hashSync(adminPassword, 12));
+      admin = { id: result.lastInsertRowid };
+      console.log(`Created admin "${adminEmail}".`);
+    } else {
+      console.warn('ADMIN_PASSWORD is not set; admin login is disabled until it is configured.');
+    }
   }
 }
-if (adminPassword) {
+if (admin && adminPassword) {
   database.prepare('UPDATE admins SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(adminPassword, 12), admin.id);
 }
 
