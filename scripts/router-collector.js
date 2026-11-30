@@ -1,0 +1,225 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require('playwright-core');
+
+const localEnvPath = path.join(__dirname, '..', '.env.router-collector');
+const ipv4Pattern = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+const macPattern = /\b(?:[a-f0-9]{2}[:-]){5}[a-f0-9]{2}\b/i;
+
+function loadLocalConfig() {
+  if (!fs.existsSync(localEnvPath)) return;
+  const contents = fs.readFileSync(localEnvPath, 'utf8');
+  contents.split(/\r?\n/).forEach((line) => {
+    const match = line.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
+    if (match && !Object.prototype.hasOwnProperty.call(process.env, match[1])) {
+      process.env[match[1]] = match[2].replace(/^(['"])(.*)\1$/, '$2');
+    }
+  });
+}
+
+function normalizeMac(value) {
+  return value.replace(/[:-]/g, '').toLowerCase();
+}
+
+function validIpv4(value) {
+  const parts = value.split('.');
+  return parts.length === 4 && parts.every((part) => /^\d+$/.test(part) && Number(part) <= 255);
+}
+
+function parseDhcpRows(rows) {
+  const leases = new Map();
+  rows.forEach((cells) => {
+    const row = cells.join(' ').trim();
+    const ipAddress = row.match(ipv4Pattern)?.[0];
+    const macAddress = row.match(macPattern)?.[0];
+    if (ipAddress && macAddress && validIpv4(ipAddress)) {
+      leases.set(ipAddress, normalizeMac(macAddress));
+    }
+  });
+  return leases;
+}
+
+function parseConnectedRows(rows, leases, deviceIdSecret) {
+  const devices = new Map();
+  rows.forEach((cells) => {
+    const row = cells.join(' ').replace(/\s+/g, ' ').trim();
+    const ipAddress = row.match(ipv4Pattern)?.[0];
+    if (!ipAddress || !validIpv4(ipAddress)) return;
+    const mac = leases.get(ipAddress);
+    if (!mac) return;
+
+    const connectionMatch = row.match(/\b(Wired|Wireless)\b/i);
+    const connectionType = connectionMatch
+      ? connectionMatch[1][0].toUpperCase() + connectionMatch[1].slice(1).toLowerCase()
+      : 'Unknown';
+    const deviceName = (cells[0] || row)
+      .replace(ipv4Pattern, '')
+      .replace(/\b(Wired|Wireless)\b/i, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 100) || 'Unknown device';
+    const deviceId = crypto.createHmac('sha256', deviceIdSecret).update(mac).digest('hex');
+    devices.set(deviceId, {
+      deviceId,
+      deviceSuffix: mac.slice(-4),
+      deviceName,
+      ipAddress,
+      connectionType
+    });
+  });
+  return [...devices.values()];
+}
+
+async function visibleText(page, text) {
+  const matches = page.getByText(text, { exact: true });
+  for (let index = 0; index < await matches.count(); index += 1) {
+    const match = matches.nth(index);
+    if (await match.isVisible()) return match;
+  }
+  throw new Error(`Router menu item "${text}" was not found or visible.`);
+}
+
+async function clickMenuPath(page, labels) {
+  for (const label of labels) {
+    await (await visibleText(page, label)).click({ timeout: 10000 });
+    await page.waitForTimeout(500);
+  }
+}
+
+async function waitForManualLogin(page, routerIp) {
+  const passwordInput = page.locator('#lgPwd');
+  const passwordInputCount = await passwordInput.count();
+  if (!passwordInputCount) return;
+  if (!await passwordInput.isVisible()) return;
+  console.log(`Sign in to router ${routerIp} in the opened Chrome window. The collector will not read or save the password.`);
+  await page.waitForFunction(() => {
+    const input = document.querySelector('#lgPwd');
+    return !input || getComputedStyle(input).display === 'none' || input.offsetParent === null;
+  }, null, { timeout: 5 * 60 * 1000 });
+}
+
+async function readTableRows(page) {
+  return page.locator('tr, [role="row"]').evaluateAll((rows) => rows
+    .filter((row) => row.getClientRects().length > 0)
+    .map((row) => Array.from(row.querySelectorAll('th, td, [role="cell"]'))
+      .map((cell) => cell.innerText.trim())
+      .filter(Boolean))
+    .filter((cells) => cells.length > 0));
+}
+
+async function collectRouterDevices(page, routerIp) {
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitForManualLogin(page, routerIp);
+
+  await clickMenuPath(page, ['Basic', 'Connected Devices']);
+  const activeRows = await readTableRows(page);
+  const activeText = await page.locator('body').innerText();
+  const activeRowsWithIp = activeRows.filter((cells) => ipv4Pattern.test(cells.join(' ')));
+  const connectedCount = activeText.match(/Connected Devices\s*\(?\s*(\d+)\s*\)?/i);
+  if (!activeRowsWithIp.length && (!connectedCount || Number(connectedCount[1]) !== 0)) {
+    throw new Error(`Could not read the connected-device table on router ${routerIp}; no empty-device count was shown.`);
+  }
+
+  if (!activeRowsWithIp.length) return [];
+  await clickMenuPath(page, ['Advanced', 'Network', 'DHCP Server']);
+  const leaseRows = await readTableRows(page);
+  const leases = parseDhcpRows(leaseRows);
+  const devices = parseConnectedRows(activeRowsWithIp, leases, process.env.COLLECTOR_SECRET);
+  if (!devices.length) {
+    throw new Error(`No active-device rows on router ${routerIp} matched a DHCP lease; snapshot was not sent.`);
+  }
+  return devices;
+}
+
+async function requestJson(baseUrl, secret, route, options = {}) {
+  const response = await fetch(new URL(route, baseUrl), {
+    method: options.method || 'GET',
+    headers: {
+      Authorization: `Bearer ${secret}`,
+      ...(options.body ? { 'Content-Type': 'application/json' } : {})
+    },
+    body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: AbortSignal.timeout(15000)
+  });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || `Collector API returned HTTP ${response.status}.`);
+  return payload;
+}
+
+function routerUrl(ipAddress) {
+  return `http://${ipAddress}/`;
+}
+
+async function main() {
+  loadLocalConfig();
+  const appUrl = String(process.env.COLLECTOR_APP_URL || '').trim();
+  const secret = String(process.env.COLLECTOR_SECRET || '');
+  const interval = Number(process.env.COLLECTOR_INTERVAL_MS || 15000);
+  if (!appUrl || !/^https?:\/\//i.test(appUrl)) throw new Error('Set COLLECTOR_APP_URL to the deployed app URL.');
+  if (Buffer.byteLength(secret) < 32) throw new Error('Set COLLECTOR_SECRET to the same random secret as ROUTER_COLLECTOR_SECRET (32 bytes minimum).');
+  if (!Number.isSafeInteger(interval) || interval < 5000) throw new Error('COLLECTOR_INTERVAL_MS must be an integer of at least 5000.');
+
+  const baseUrl = new URL(appUrl).toString().replace(/\/+$/, '');
+  const browser = await chromium.launch({ channel: 'chrome', headless: false });
+  const contexts = new Map();
+  let stopping = false;
+  process.once('SIGINT', () => { stopping = true; });
+  process.once('SIGTERM', () => { stopping = true; });
+
+  try {
+    console.log('Router collector is running. Keep this terminal and the Chrome window open.');
+    while (!stopping) {
+      const { routers } = await requestJson(baseUrl, secret, '/api/collector/config');
+      if (!routers.length) throw new Error('No router LAN IPs are configured in the admin dashboard.');
+
+      const configuredIps = new Set(routers.map((router) => router.ipAddress));
+      for (const [ipAddress, context] of contexts) {
+        if (!configuredIps.has(ipAddress)) {
+          await context.close();
+          contexts.delete(ipAddress);
+        }
+      }
+
+      for (const router of routers) {
+        try {
+          let context = contexts.get(router.ipAddress);
+          if (!context) {
+            context = await browser.newContext();
+            contexts.set(router.ipAddress, context);
+            const page = await context.newPage();
+            await page.goto(routerUrl(router.ipAddress), { waitUntil: 'domcontentloaded', timeout: 15000 });
+            await waitForManualLogin(page, router.ipAddress);
+          }
+          const page = context.pages()[0];
+          const devices = await collectRouterDevices(page, router.ipAddress);
+          const result = await requestJson(baseUrl, secret, '/api/collector/snapshot', {
+            method: 'POST',
+            body: { routerIp: router.ipAddress, devices }
+          });
+          console.log(`${result.areaName}: ${result.deviceCount} connected device(s) recorded.`);
+        } catch (error) {
+          console.error(`${router.areaName} (${router.ipAddress}) was not updated: ${error.message}`);
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, interval));
+    }
+  } finally {
+    await Promise.all([...contexts.values()].map((context) => context.close()));
+    await browser.close();
+  }
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  normalizeMac,
+  parseConnectedRows,
+  parseDhcpRows,
+  validIpv4
+};

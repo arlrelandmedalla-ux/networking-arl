@@ -8,6 +8,7 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node --test",
+    "collector:routers": "node scripts/router-collector.js",
     "migrate:firestore": "node scripts/migrate-sqlite-to-firestore.js"
   },
   "dependencies": {
@@ -16,5 +17,8 @@
     "express": "^4.21.2",
     "firebase-admin": "^14.5.1",
     "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.58.2"
   }
 }

@@ -28,6 +28,11 @@ const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
 const adminEmail = String(process.env.ADMIN_EMAIL || 'arlrelandm@gmail.com').trim().toLowerCase();
 const adminPassword = process.env.ADMIN_PASSWORD;
 const sessionSecret = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const collectorSecret = process.env.ROUTER_COLLECTOR_SECRET || '';
+const collectorTrackingEnabled = Boolean(collectorSecret);
+if (collectorSecret && Buffer.byteLength(collectorSecret) < 32) {
+  throw new Error('ROUTER_COLLECTOR_SECRET must contain at least 32 bytes.');
+}
 if (process.env.VERCEL && !process.env.SESSION_SECRET) {
   console.warn('SESSION_SECRET is not set; admin sessions may not survive Vercel instance changes.');
 }
@@ -60,6 +65,18 @@ function validIpv4(value) {
 
 function requireAdmin(request, response, next) {
   if (!request.session.adminId) return response.status(401).json({ error: 'Admin login required.' });
+  next();
+}
+
+function requireCollector(request, response, next) {
+  if (!collectorSecret) return response.status(503).json({ error: 'Router collector is not configured.' });
+  const authorization = request.get('authorization') || '';
+  const supplied = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  const expectedBuffer = Buffer.from(collectorSecret);
+  const suppliedBuffer = Buffer.from(supplied);
+  if (suppliedBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(suppliedBuffer, expectedBuffer)) {
+    return response.status(401).json({ error: 'Invalid collector authorization.' });
+  }
   next();
 }
 
@@ -111,7 +128,7 @@ app.post('/api/register', asyncRoute(async (request, response) => {
     return response.status(400).json({ error: 'Enter a valid email address.' });
   }
   const dailyKey = currentDayKey();
-  const ip = getClientIp(request);
+  const ip = collectorTrackingEnabled ? null : getClientIp(request);
   const store = await storePromise;
   const { user, created } = await store.createOrGetVisitor({
     name,
@@ -165,7 +182,9 @@ app.post('/api/access', asyncRoute(async (request, response) => {
   const store = await storePromise;
   const user = await store.getUserByEmailDay(email, currentDayKey());
   if (!user) return response.json({ requiresPassword: false });
-  await store.updateVisitorLocation(user.id, user.daily_key, getClientIp(request));
+  if (!collectorTrackingEnabled) {
+    await store.updateVisitorLocation(user.id, user.daily_key, getClientIp(request));
+  }
   response.json({ requiresPassword: false, registration: await qrResponse(user) });
 }));
 
@@ -180,7 +199,9 @@ app.post('/api/visitor/heartbeat', asyncRoute(async (request, response) => {
   if (user.daily_key !== currentDayKey()) {
     return response.status(410).json({ error: 'Visitor QR code expired.' });
   }
-  const area = await store.updateVisitorLocation(user.id, user.daily_key, getClientIp(request));
+  const area = collectorTrackingEnabled
+    ? user.current_area || 'Unmapped'
+    : await store.updateVisitorLocation(user.id, user.daily_key, getClientIp(request));
   response.json({ ok: true, area });
 }));
 
@@ -227,6 +248,92 @@ app.post('/api/admin/routers', requireAdmin, asyncRoute(async (request, response
 app.delete('/api/admin/routers/:id', requireAdmin, asyncRoute(async (request, response) => {
   const store = await storePromise;
   await store.deleteRouter(Number(request.params.id));
+  response.status(204).end();
+}));
+
+app.get('/api/collector/config', requireCollector, asyncRoute(async (request, response) => {
+  const store = await storePromise;
+  response.json({ routers: await store.listRouters() });
+}));
+
+app.post('/api/collector/snapshot', requireCollector, asyncRoute(async (request, response) => {
+  const routerIp = String(request.body.routerIp || '').trim();
+  const devices = request.body.devices;
+  if (!validIpv4(routerIp) || !Array.isArray(devices) || devices.length > 200) {
+    return response.status(400).json({ error: 'Provide a router IPv4 address and no more than 200 connected devices.' });
+  }
+  const validDevices = [];
+  const seenDeviceIds = new Set();
+  for (const device of devices) {
+    if (!device || !/^[a-f0-9]{64}$/.test(device.deviceId || '')
+      || !validIpv4(device.ipAddress)
+      || typeof device.deviceName !== 'string'
+      || device.deviceName.length > 100
+      || !/^[a-f0-9]{4}$/.test(device.deviceSuffix || '')
+      || !['Wired', 'Wireless', 'Unknown'].includes(device.connectionType)) {
+      return response.status(400).json({ error: 'A connected device has invalid or unsupported fields.' });
+    }
+    if (seenDeviceIds.has(device.deviceId)) {
+      return response.status(400).json({ error: 'A connected device was included more than once.' });
+    }
+    seenDeviceIds.add(device.deviceId);
+    validDevices.push({
+      deviceId: device.deviceId,
+      deviceSuffix: device.deviceSuffix,
+      deviceName: device.deviceName,
+      ipAddress: device.ipAddress,
+      connectionType: device.connectionType
+    });
+  }
+  try {
+    const store = await storePromise;
+    response.json(await store.saveRouterSnapshot(routerIp, validDevices, currentDayKey()));
+  } catch (error) {
+    if (error.code === 'ROUTER_NOT_CONFIGURED') {
+      return response.status(400).json({ error: error.message });
+    }
+    throw error;
+  }
+}));
+
+app.get('/api/admin/collector/devices', requireAdmin, asyncRoute(async (request, response) => {
+  const store = await storePromise;
+  const [devices, bindings] = await Promise.all([
+    store.listRouterSnapshots(),
+    store.listDeviceBindings()
+  ]);
+  response.json({ enabled: collectorTrackingEnabled, devices, bindings });
+}));
+
+app.get('/api/admin/device-bindings', requireAdmin, asyncRoute(async (request, response) => {
+  const store = await storePromise;
+  response.json(await store.listDeviceBindings());
+}));
+
+app.post('/api/admin/device-bindings', requireAdmin, asyncRoute(async (request, response) => {
+  const deviceId = String(request.body.deviceId || '').trim();
+  const email = String(request.body.email || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(deviceId) || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return response.status(400).json({ error: 'Provide a valid detected device and visitor email address.' });
+  }
+  try {
+    const store = await storePromise;
+    response.status(201).json(await store.bindDeviceToVisitor(deviceId, email));
+  } catch (error) {
+    if (error.code === 'DEVICE_NOT_ONLINE') return response.status(409).json({ error: error.message });
+    if (error.code === 'DEVICE_ALREADY_BOUND') return response.status(409).json({ error: error.message });
+    throw error;
+  }
+}));
+
+app.delete('/api/admin/device-bindings/:deviceId', requireAdmin, asyncRoute(async (request, response) => {
+  const deviceId = String(request.params.deviceId || '');
+  if (!/^[a-f0-9]{64}$/.test(deviceId)) {
+    return response.status(400).json({ error: 'Provide a valid device ID.' });
+  }
+  const store = await storePromise;
+  const deleted = await store.deleteDeviceBinding(deviceId);
+  if (!deleted) return response.status(404).json({ error: 'Device link not found.' });
   response.status(204).end();
 }));
 

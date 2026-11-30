@@ -1,6 +1,10 @@
 node_modules/
 .env
 .env.*
+!.env.example
+!.env.router-collector.example
+.env.router-collector
+.router-collector-data/
 tracker.db
 tracker.db-shm
 tracker.db-wal

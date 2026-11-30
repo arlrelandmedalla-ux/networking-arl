@@ -55,3 +55,42 @@ test('user document IDs are stable and do not expose email addresses', () => {
   assert.match(first, /^[a-f0-9]{64}$/);
   assert.equal(userDocumentId('', null, 3), 'legacy-3');
 });
+
+test('router snapshots update linked visitor areas without browser heartbeats', async (t) => {
+  const database = initializeSqlite(':memory:');
+  t.after(() => database.close());
+  const store = createSqliteStore(database);
+  const dailyKey = new Date().toISOString().slice(0, 10);
+  const device = {
+    deviceId: 'a'.repeat(64),
+    deviceSuffix: '0001',
+    deviceName: 'Test phone',
+    ipAddress: '192.168.2.102',
+    connectionType: 'Wireless'
+  };
+  await store.addRouter('192.168.2.1', 'Area 1');
+  const registration = await store.createOrGetVisitor({
+    name: 'Linked Visitor',
+    email: 'linked@example.com',
+    dailyKey,
+    token: 'linked-visitor-token',
+    ip: null
+  });
+  const visit = await store.toggleVisit(registration.user.qr_token, dailyKey);
+  await store.saveRouterSnapshot('192.168.2.1', [device], dailyKey);
+  await store.bindDeviceToVisitor(device.deviceId, 'linked@example.com');
+  await store.saveRouterSnapshot('192.168.2.1', [device], dailyKey);
+
+  const active = await store.listActiveUsers(dailyKey);
+  assert.equal(active.length, 1);
+  assert.equal(active[0].currentArea, 'Area 1');
+  assert.equal(active[0].currentIp, '192.168.2.102');
+  assert.equal((await store.listRouterSnapshots())[0].deviceId, device.deviceId);
+  assert.equal((await store.listDeviceBindings())[0].email, 'linked@example.com');
+
+  await assert.rejects(
+    store.saveRouterSnapshot('192.168.3.1', [device], dailyKey),
+    (error) => error.code === 'ROUTER_NOT_CONFIGURED'
+  );
+  assert.equal(await store.deleteVisit(visit.visitId), true);
+});

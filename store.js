@@ -80,6 +80,19 @@ function initializeSqlite(databasePath = process.env.SQLITE_DATABASE_PATH
       username TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS device_bindings (
+      device_id TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      device_suffix TEXT NOT NULL,
+      device_name TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS router_snapshots (
+      router_ip TEXT PRIMARY KEY,
+      area_name TEXT NOT NULL,
+      observed_at TEXT NOT NULL,
+      devices_json TEXT NOT NULL
+    );
   `);
 
   const userColumns = database.prepare('PRAGMA table_info(users)').all().map((column) => column.name);
@@ -155,6 +168,21 @@ function createSqliteStore(database) {
     return area;
   }
 
+  function updateBoundVisitorLocation(email, dailyKey, ip, area) {
+    const user = database.prepare(`
+      SELECT id FROM users WHERE email = ? AND daily_key = ?
+    `).get(email, dailyKey);
+    if (!user) return;
+    database.prepare(`
+      UPDATE users SET current_ip = ?, current_area = ?, last_seen_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(ip, area, user.id);
+    database.prepare(`
+      UPDATE visits SET current_ip = ?, current_area = ?, last_seen_at = CURRENT_TIMESTAMP
+      WHERE user_id = ? AND daily_key = ? AND time_out IS NULL
+    `).run(ip, area, user.id, dailyKey);
+  }
+
   return {
     kind: 'sqlite',
     async initializeAdmin(email, password) {
@@ -197,7 +225,7 @@ function createSqliteStore(database) {
           created = false;
         }
       }
-      updateVisitorLocation(user.id, dailyKey, ip);
+      if (ip) updateVisitorLocation(user.id, dailyKey, ip);
       return { user, created };
     },
     async getUserByToken(token) {
@@ -252,7 +280,79 @@ function createSqliteStore(database) {
       }
     },
     async deleteRouter(id) {
+      const router = database.prepare('SELECT ip_address FROM routers WHERE id = ?').get(id);
+      if (router) database.prepare('DELETE FROM router_snapshots WHERE router_ip = ?').run(router.ip_address);
       database.prepare('DELETE FROM routers WHERE id = ?').run(id);
+    },
+    async saveRouterSnapshot(routerIp, devices, dailyKey) {
+      const router = database.prepare('SELECT area_name FROM routers WHERE ip_address = ?').get(routerIp);
+      if (!router) {
+        const error = new Error('The collector submitted an unconfigured router IP.');
+        error.code = 'ROUTER_NOT_CONFIGURED';
+        throw error;
+      }
+      const observedAt = timestamp();
+      database.prepare(`
+        INSERT INTO router_snapshots (router_ip, area_name, observed_at, devices_json)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(router_ip) DO UPDATE SET
+          area_name = excluded.area_name,
+          observed_at = excluded.observed_at,
+          devices_json = excluded.devices_json
+      `).run(routerIp, router.area_name, observedAt, JSON.stringify(devices));
+      const bindingForDevice = database.prepare('SELECT email FROM device_bindings WHERE device_id = ?');
+      devices.forEach((device) => {
+        const binding = bindingForDevice.get(device.deviceId);
+        if (binding) updateBoundVisitorLocation(binding.email, dailyKey, device.ipAddress, router.area_name);
+      });
+      return { routerIp, areaName: router.area_name, observedAt, deviceCount: devices.length };
+    },
+    async listRouterSnapshots() {
+      const snapshots = database.prepare(`
+        SELECT router_ip AS routerIp, area_name AS areaName, observed_at AS observedAt, devices_json AS devicesJson
+        FROM router_snapshots ORDER BY router_ip
+      `).all();
+      return snapshots.flatMap((snapshot) => JSON.parse(snapshot.devicesJson).map((device) => ({
+        ...device,
+        routerIp: snapshot.routerIp,
+        areaName: snapshot.areaName,
+        observedAt: snapshot.observedAt
+      })));
+    },
+    async listDeviceBindings() {
+      return database.prepare(`
+        SELECT device_id AS deviceId, email, device_suffix AS deviceSuffix,
+          device_name AS deviceName, created_at AS createdAt
+        FROM device_bindings ORDER BY email, device_name
+      `).all();
+    },
+    async bindDeviceToVisitor(deviceId, email) {
+      const snapshot = database.prepare(`
+        SELECT devices_json, observed_at FROM router_snapshots
+        WHERE datetime(observed_at) >= datetime('now', '-60 seconds')
+      `).all().find((item) => JSON.parse(item.devices_json).some((device) => device.deviceId === deviceId));
+      if (!snapshot) {
+        const error = new Error('That device is not currently connected to a configured router.');
+        error.code = 'DEVICE_NOT_ONLINE';
+        throw error;
+      }
+      const device = JSON.parse(snapshot.devices_json).find((item) => item.deviceId === deviceId);
+      const existing = database.prepare('SELECT email FROM device_bindings WHERE device_id = ?').get(deviceId);
+      if (existing && existing.email !== email) {
+        const error = new Error('That device is already linked to another visitor.');
+        error.code = 'DEVICE_ALREADY_BOUND';
+        throw error;
+      }
+      database.prepare(`
+        INSERT INTO device_bindings (device_id, email, device_suffix, device_name)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(device_id) DO UPDATE SET email = excluded.email
+      `).run(deviceId, email, device.deviceSuffix, device.deviceName);
+      return { deviceId, email, deviceSuffix: device.deviceSuffix, deviceName: device.deviceName };
+    },
+    async deleteDeviceBinding(deviceId) {
+      const result = database.prepare('DELETE FROM device_bindings WHERE device_id = ?').run(deviceId);
+      return Boolean(result.changes);
     },
     async listActiveUsers(dailyKey) {
       return database.prepare(`
@@ -316,6 +416,8 @@ async function createFirestoreStore() {
   const visits = firestore.collection('visits');
   const routers = firestore.collection('routers');
   const admins = firestore.collection('admins');
+  const deviceBindings = firestore.collection('device_bindings');
+  const routerSnapshots = firestore.collection('router_snapshots');
   const openVisitMarkers = firestore.collection('_open_visits');
   const counters = firestore.collection('_counters');
 
@@ -338,8 +440,26 @@ async function createFirestoreStore() {
   }
 
   async function getAreaForIp(ip) {
+    if (!ip) return 'Unmapped';
     const router = await routers.doc(ip).get();
     return router.exists ? router.data().area_name : 'Unmapped';
+  }
+
+  async function updateBoundVisitorLocation(email, dailyKey, ip, area) {
+    const result = await users.where('email_daily_key', '==', `${email}|${dailyKey}`).limit(1).get();
+    if (result.empty) return;
+    const user = result.docs[0];
+    const userData = user.data();
+    const openKey = `${userData.id}|${dailyKey}`;
+    const openVisits = await visits.where('open_user_day_key', '==', openKey).get();
+    const batch = firestore.batch();
+    batch.update(user.ref, { current_ip: ip, current_area: area, last_seen_at: timestamp() });
+    openVisits.docs.forEach((visit) => batch.update(visit.ref, {
+      current_ip: ip,
+      current_area: area,
+      last_seen_at: timestamp()
+    }));
+    await batch.commit();
   }
 
   async function initializeAdmin(email, password) {
@@ -503,7 +623,7 @@ async function createFirestoreStore() {
         transaction.create(ref, user);
         return { user, created: true };
       });
-      await this.updateVisitorLocation(result.user.id, dailyKey, ip);
+      if (ip) await this.updateVisitorLocation(result.user.id, dailyKey, ip);
       return result;
     },
     getUserByToken,
@@ -576,7 +696,102 @@ async function createFirestoreStore() {
     },
     async deleteRouter(id) {
       const result = await routers.where('id', '==', Number(id)).limit(1).get();
-      if (!result.empty) await result.docs[0].ref.delete();
+      if (!result.empty) {
+        await Promise.all([
+          result.docs[0].ref.delete(),
+          routerSnapshots.doc(result.docs[0].id).delete()
+        ]);
+      }
+    },
+    async saveRouterSnapshot(routerIp, devices, dailyKey) {
+      const routerRef = routers.doc(routerIp);
+      const routerSnapshot = await routerRef.get();
+      if (!routerSnapshot.exists) {
+        const error = new Error('The collector submitted an unconfigured router IP.');
+        error.code = 'ROUTER_NOT_CONFIGURED';
+        throw error;
+      }
+      const areaName = routerSnapshot.data().area_name;
+      const observedAt = timestamp();
+      await routerSnapshots.doc(routerIp).set({
+        router_ip: routerIp,
+        area_name: areaName,
+        observed_at: observedAt,
+        devices
+      });
+      for (const device of devices) {
+        const bindingSnapshot = await deviceBindings.doc(device.deviceId).get();
+        if (bindingSnapshot.exists) {
+          await updateBoundVisitorLocation(bindingSnapshot.data().email, dailyKey, device.ipAddress, areaName);
+        }
+      }
+      return { routerIp, areaName, observedAt, deviceCount: devices.length };
+    },
+    async listRouterSnapshots() {
+      const snapshots = await routerSnapshots.get();
+      return snapshots.docs.flatMap((snapshot) => {
+        const data = snapshot.data();
+        return data.devices.map((device) => ({
+          ...device,
+          routerIp: data.router_ip,
+          areaName: data.area_name,
+          observedAt: data.observed_at
+        }));
+      });
+    },
+    async listDeviceBindings() {
+      const snapshot = await deviceBindings.get();
+      return snapshot.docs.map((document) => ({
+        deviceId: document.id,
+        email: document.data().email,
+        deviceSuffix: document.data().device_suffix,
+        deviceName: document.data().device_name,
+        createdAt: document.data().created_at
+      }));
+    },
+    async bindDeviceToVisitor(deviceId, email) {
+      const snapshots = await routerSnapshots.get();
+      let device = null;
+      for (const snapshot of snapshots.docs) {
+        const data = snapshot.data();
+        if (timestampMilliseconds(data.observed_at) < Date.now() - 60000) continue;
+        device = data.devices.find((entry) => entry.deviceId === deviceId);
+        if (device) break;
+      }
+      if (!device) {
+        const error = new Error('That device is not currently connected to a configured router.');
+        error.code = 'DEVICE_NOT_ONLINE';
+        throw error;
+      }
+      const ref = deviceBindings.doc(deviceId);
+      return firestore.runTransaction(async (transaction) => {
+        const existing = await transaction.get(ref);
+        if (existing.exists && existing.data().email !== email) {
+          const error = new Error('That device is already linked to another visitor.');
+          error.code = 'DEVICE_ALREADY_BOUND';
+          throw error;
+        }
+        const binding = {
+          email,
+          device_suffix: device.deviceSuffix,
+          device_name: device.deviceName,
+          created_at: existing.exists ? existing.data().created_at : timestamp()
+        };
+        transaction.set(ref, binding);
+        return {
+          deviceId,
+          email,
+          deviceSuffix: device.deviceSuffix,
+          deviceName: device.deviceName
+        };
+      });
+    },
+    async deleteDeviceBinding(deviceId) {
+      const ref = deviceBindings.doc(deviceId);
+      const snapshot = await ref.get();
+      if (!snapshot.exists) return false;
+      await ref.delete();
+      return true;
     },
     async listActiveUsers(dailyKey) {
       const snapshot = await visits.where('daily_key', '==', dailyKey).get();

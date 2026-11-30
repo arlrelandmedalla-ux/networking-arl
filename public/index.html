@@ -80,16 +80,32 @@
             <section id="home-panel" class="admin-panel">
               <div class="dashboard-heading"><div><p class="eyebrow">Daily overview</p><h2>Home</h2></div><span id="last-updated" class="muted"></span></div>
               <div class="card">
-                <h3>IP Address and Area Mapping</h3>
+                <h3>Router LAN IP and Area Mapping</h3>
+                <p class="muted">Ilagay ang admin/LAN IP ng bawat Mercusys router, hindi IP ng visitor o WAN IP. Halimbawa: 192.168.2.1 = Area 1; 192.168.3.1 = Area 2.</p>
                 <form id="router-form" class="router-form">
-                  <div id="router-inputs"><div class="router-row"><input class="router-ip" placeholder="192.168.1.2" aria-label="IP address" required><input class="area-name" placeholder="Area 1" aria-label="Area name" required><button class="remove-row" type="button" aria-label="Remove row">×</button></div></div>
+                  <div id="router-inputs"><div class="router-row"><input class="router-ip" placeholder="192.168.2.1" aria-label="Router LAN IP address" required><input class="area-name" placeholder="Area 1" aria-label="Area name" required><button class="remove-row" type="button" aria-label="Remove row">×</button></div></div>
                   <div class="form-actions"><button id="add-router-row" class="secondary" type="button">+ Add another</button><button class="primary" type="submit">Save mappings</button></div>
                 </form>
                 <ul id="router-list" class="mapping-list"></ul><p id="router-message" class="message" role="status"></p>
               </div>
               <div class="card">
+                <div class="table-heading">
+                  <div><h3>Connected-device tracking</h3><p class="muted">Kailangan ng collector na tumatakbo sa laptop at nakakonekta sa parehong router networks. Mag-link ng device sa visitor email nang isang beses.</p></div>
+                  <button id="refresh-collector-devices" class="secondary" type="button">Refresh devices</button>
+                </div>
+                <p id="collector-message" class="message" role="status"></p>
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Area</th><th>Device</th><th>Device IP</th><th>Connection</th><th>Last seen</th><th>Visitor email</th><th>Action</th></tr></thead>
+                    <tbody id="collector-devices"><tr><td colspan="7" class="empty">No router devices detected yet.</td></tr></tbody>
+                  </table>
+                </div>
+                <h4>Linked visitor devices</h4>
+                <ul id="device-bindings" class="mapping-list"><li class="empty">No devices linked yet.</li></ul>
+              </div>
+              <div class="card">
                 <div class="table-heading"><div><h3>Today's live tracking</h3><p class="muted">Admin scans record time in and time out. Active visits refresh every 10 seconds.</p></div></div>
-                <div class="table-wrap"><table><thead><tr><th>Visitor ID</th><th>Name</th><th>Current area</th><th>Client IP seen by server</th><th>Time in</th><th>Time out</th></tr></thead><tbody id="active-users"><tr><td colspan="6" class="empty">No active visits.</td></tr></tbody></table></div>
+                <div class="table-wrap"><table><thead><tr><th>Visitor ID</th><th>Name</th><th>Current area</th><th>Device IP detected by router</th><th>Time in</th><th>Time out</th></tr></thead><tbody id="active-users"><tr><td colspan="6" class="empty">No active visits.</td></tr></tbody></table></div>
               </div>
             </section>
             <section id="scanner-panel" class="admin-panel hidden">

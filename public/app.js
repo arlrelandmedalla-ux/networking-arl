@@ -171,7 +171,7 @@ function saveRouterDraft() {
 }
 function addRouterRow(draft = {}) {
   const row = document.createElement('div'); row.className = 'router-row';
-  row.innerHTML = '<input class="router-ip" placeholder="192.168.1.2" aria-label="IP address" required><input class="area-name" placeholder="Area name" aria-label="Area name" required><button class="remove-row" type="button" aria-label="Remove row">×</button>';
+  row.innerHTML = '<input class="router-ip" placeholder="192.168.2.1" aria-label="Router LAN IP address" required><input class="area-name" placeholder="Area name" aria-label="Area name" required><button class="remove-row" type="button" aria-label="Remove row">×</button>';
   row.querySelector('.router-ip').value = draft.ipAddress || '';
   row.querySelector('.area-name').value = draft.areaName || '';
   $('#router-inputs').append(row);
@@ -205,6 +205,52 @@ async function loadRouters() {
     const item = document.createElement('li'); item.innerHTML = `<span><strong>${router.ipAddress}</strong> = ${router.areaName}</span><button data-id="${router.id}">Remove</button>`;
     item.querySelector('button').addEventListener('click', async () => { await api(`/api/admin/routers/${router.id}`, { method: 'DELETE' }); loadRouters(); }); $('#router-list').append(item);
   });
+}
+async function loadCollectorDevices() {
+  try {
+    const result = await api('/api/admin/collector/devices');
+    const devices = $('#collector-devices');
+    const bindings = $('#device-bindings');
+    const bindingsByDevice = new Map(result.bindings.map((binding) => [binding.deviceId, binding]));
+    devices.innerHTML = '';
+    bindings.innerHTML = '';
+
+    if (!result.enabled) {
+      $('#collector-message').textContent = 'Router collector is not enabled. Configure ROUTER_COLLECTOR_SECRET on the server and laptop.';
+    } else {
+      $('#collector-message').textContent = 'Collector enabled. Keep the laptop connected to both router networks and keep the collector running.';
+    }
+
+    if (!result.devices.length) {
+      devices.innerHTML = '<tr><td colspan="7" class="empty">No router devices detected yet.</td></tr>';
+    }
+    result.devices.forEach((device) => {
+      const binding = bindingsByDevice.get(device.deviceId);
+      const observedAt = Date.parse(device.observedAt.replace(' ', 'T') + (device.observedAt.includes('T') ? '' : 'Z'));
+      const isFresh = Number.isFinite(observedAt) && Date.now() - observedAt < 60000;
+      const isAvailable = isFresh && !binding;
+      const row = document.createElement('tr');
+      row.innerHTML = `<td>${escapeHtml(device.areaName)}</td>
+        <td>${escapeHtml(device.deviceName)} · …${escapeHtml(device.deviceSuffix)}</td>
+        <td>${escapeHtml(device.ipAddress)}</td>
+        <td>${escapeHtml(device.connectionType)}</td>
+        <td>${formatTime(device.observedAt)}${isFresh ? '' : ' · stale'}</td>
+        <td><input class="device-email" type="email" maxlength="254" aria-label="Visitor email for ${escapeHtml(device.deviceName)}" value="${escapeHtml(binding?.email || '')}" placeholder="visitor@example.com" ${isAvailable ? '' : 'disabled'}></td>
+        <td><button class="link-device secondary" type="button" data-device-id="${escapeHtml(device.deviceId)}" ${isAvailable ? '' : 'disabled'}>${binding ? 'Already linked' : 'Link device'}</button></td>`;
+      devices.append(row);
+    });
+
+    if (!result.bindings.length) {
+      bindings.innerHTML = '<li class="empty">No devices linked yet.</li>';
+    }
+    result.bindings.forEach((binding) => {
+      const item = document.createElement('li');
+      item.innerHTML = `<span><strong>${escapeHtml(binding.deviceName)}</strong> · …${escapeHtml(binding.deviceSuffix)} = ${escapeHtml(binding.email)}</span><button class="unlink-device" type="button" data-device-id="${escapeHtml(binding.deviceId)}">Unlink</button>`;
+      bindings.append(item);
+    });
+  } catch (error) {
+    $('#collector-message').textContent = error.message;
+  }
 }
 async function loadActiveUsers() {
   const users = await api('/api/admin/active-users'); const body = $('#active-users'); body.innerHTML = '';
@@ -247,7 +293,7 @@ $('#records-table').addEventListener('click', async (event) => {
     $('#records-message').textContent = error.message;
   }
 });
-async function showDashboard() { $('#user-view').classList.add('hidden'); $('#admin-view').classList.remove('hidden'); $('#login-card').classList.add('hidden'); $('#dashboard').classList.remove('hidden'); await loadRouters(); await loadActiveUsers(); }
+async function showDashboard() { $('#user-view').classList.add('hidden'); $('#admin-view').classList.remove('hidden'); $('#login-card').classList.add('hidden'); $('#dashboard').classList.remove('hidden'); await loadRouters(); await loadActiveUsers(); await loadCollectorDevices(); }
 
 $('#login-form').addEventListener('submit', async (event) => { event.preventDefault(); try { await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ email: $('#admin-email').value, password: $('#password').value }) }); $('#login-message').textContent = ''; showDashboard(); } catch (error) { $('#login-message').textContent = error.message; } });
 document.querySelectorAll('.side-nav[data-panel]').forEach((button) => button.addEventListener('click', () => {
@@ -265,6 +311,37 @@ $('#logout-button').addEventListener('click', async () => { await api('/api/admi
 $('#router-form').addEventListener('submit', async (event) => {
   event.preventDefault(); const rows = [...document.querySelectorAll('.router-row')];
   try { for (const row of rows) await api('/api/admin/routers', { method: 'POST', body: JSON.stringify({ ipAddress: row.querySelector('.router-ip').value, areaName: row.querySelector('.area-name').value }) }); $('#router-message').textContent = 'Mappings saved.'; $('#router-inputs').innerHTML = ''; addRouterRow(); saveRouterDraft(); await loadRouters(); } catch (error) { $('#router-message').textContent = error.message; }
+});
+$('#refresh-collector-devices').addEventListener('click', loadCollectorDevices);
+$('#collector-devices').addEventListener('click', async (event) => {
+  const button = event.target.closest('.link-device');
+  if (!button) return;
+  const email = button.closest('tr').querySelector('.device-email').value.trim().toLowerCase();
+  button.disabled = true;
+  try {
+    await api('/api/admin/device-bindings', {
+      method: 'POST',
+      body: JSON.stringify({ deviceId: button.dataset.deviceId, email })
+    });
+    $('#collector-message').textContent = 'Device linked to the visitor email.';
+    await loadCollectorDevices();
+  } catch (error) {
+    $('#collector-message').textContent = error.message;
+    button.disabled = false;
+  }
+});
+$('#device-bindings').addEventListener('click', async (event) => {
+  const button = event.target.closest('.unlink-device');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await api(`/api/admin/device-bindings/${encodeURIComponent(button.dataset.deviceId)}`, { method: 'DELETE' });
+    $('#collector-message').textContent = 'Device unlinked.';
+    await loadCollectorDevices();
+  } catch (error) {
+    $('#collector-message').textContent = error.message;
+    button.disabled = false;
+  }
 });
 const today = new Date();
 $('#records-date').value = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
@@ -337,5 +414,10 @@ async function startCamera() {
   }
 }
 $('#start-camera').addEventListener('click', startCamera);
-setInterval(() => { if (!$('#dashboard').classList.contains('hidden')) loadActiveUsers().catch(() => {}); }, 10000);
+setInterval(() => {
+  if (!$('#dashboard').classList.contains('hidden')) {
+    loadActiveUsers().catch(() => {});
+    loadCollectorDevices();
+  }
+}, 10000);
 api('/api/admin/me').then((result) => { if (result.authenticated) showDashboard(); });
