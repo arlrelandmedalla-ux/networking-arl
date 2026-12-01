@@ -53,9 +53,36 @@ function sendPage(response, status, title, message) {
   response.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${htmlEscape(title)}</title><body><main><h1>${htmlEscape(title)}</h1><p>${htmlEscape(message)}</p></main></body></html>`);
 }
 
-function createPairingServer({ routerIp, areaName, getSnapshot, pairDevice }) {
+function createPairingServer({ routerIp, areaName, getSnapshot, pairDevice, allowedOrigin }) {
+  const allowedOrigins = new Set(Array.isArray(allowedOrigin) ? allowedOrigin : [allowedOrigin]);
   return http.createServer(async (request, response) => {
     const requestUrl = new URL(request.url || '/', 'http://localhost');
+    if (requestUrl.pathname === '/status') {
+      const origin = request.headers.origin;
+      if (!origin || !allowedOrigins.has(origin)) {
+        return sendPage(response, 403, 'Not allowed', 'This endpoint only accepts checks from the configured visitor site.');
+      }
+
+      const corsHeaders = {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Private-Network': 'true',
+        'Cache-Control': 'no-store',
+        Vary: 'Origin'
+      };
+      if (request.method === 'OPTIONS') {
+        response.writeHead(204, corsHeaders);
+        return response.end();
+      }
+      if (request.method !== 'GET') {
+        response.writeHead(405, { ...corsHeaders, Allow: 'GET, OPTIONS' });
+        return response.end();
+      }
+
+      response.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+      return response.end(JSON.stringify({ areaName }));
+    }
+
     if (request.method !== 'GET' || requestUrl.pathname !== '/pair') {
       return sendPage(response, 404, 'Not found', 'This local endpoint is only for pairing a visitor device.');
     }

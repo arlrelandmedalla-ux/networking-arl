@@ -31,6 +31,42 @@ test('pairing server links only the device matching the request IP', async (t) =
   assert.deepEqual(paired, [{ token, routerIp: '192.168.2.1', deviceId }]);
 });
 
+test('pairing server exposes current-area detection only to the visitor site', async (t) => {
+  const allowedOrigin = 'https://tracker.example';
+  const server = createPairingServer({
+    routerIp: '192.168.2.1',
+    areaName: 'Area 1',
+    allowedOrigin,
+    getSnapshot: () => null,
+    pairDevice: async () => {}
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+
+  const statusUrl = `http://127.0.0.1:${server.address().port}/status`;
+  const preflight = await fetch(statusUrl, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: allowedOrigin,
+      'Access-Control-Request-Method': 'GET',
+      'Access-Control-Request-Private-Network': 'true'
+    }
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), allowedOrigin);
+  assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
+
+  const status = await fetch(statusUrl, { headers: { Origin: allowedOrigin } });
+  assert.equal(status.status, 200);
+  assert.deepEqual(await status.json(), { areaName: 'Area 1' });
+
+  const unauthorized = await fetch(statusUrl, { headers: { Origin: 'https://other.example' } });
+  assert.equal(unauthorized.status, 403);
+});
+
 test('pairing server rejects stale snapshots', async (t) => {
   const server = createPairingServer({
     routerIp: '192.168.2.1',

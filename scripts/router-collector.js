@@ -235,6 +235,7 @@ async function main() {
           const server = createPairingServer({
             routerIp: router.ipAddress,
             areaName: router.areaName,
+            allowedOrigin: new URL(baseUrl).origin,
             getSnapshot: () => pairingSnapshots.get(router.ipAddress),
             pairDevice: ({ token, deviceId, routerIp }) => requestJson(baseUrl, secret, '/api/collector/pair', {
               method: 'POST',

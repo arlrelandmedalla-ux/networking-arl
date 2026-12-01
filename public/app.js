@@ -4,8 +4,11 @@ let visitorToken = '';
 let dailyExpiryTimer;
 let visitorHeartbeatTimer;
 let pairingLinksTimer;
+let pairingDetectionTimer;
 let visitorHeartbeatInFlight = false;
 let pairingLinksInFlight = false;
+let pairingDetectionInFlight = false;
+let pairingLinks = [];
 let emailCheckInProgress = false;
 let qrScanner;
 let scannerStarted = false;
@@ -174,25 +177,21 @@ async function loadPairingLinks(token) {
     linksContainer.replaceChildren();
     message.textContent = '';
     if (!result.enabled) {
+      pairingLinks = [];
       section.classList.add('hidden');
       return;
     }
     section.classList.remove('hidden');
-    if (!result.links.length) {
+    pairingLinks = result.links;
+    if (!pairingLinks.length) {
+      linksContainer.replaceChildren();
       message.textContent = 'Phone pairing is not ready yet. Start the local router collector; this page will check again automatically.';
       return;
     }
-    result.links.forEach((item) => {
-      const link = document.createElement('a');
-      link.className = 'secondary pairing-link';
-      link.href = `${item.pairingUrl}/pair?token=${encodeURIComponent(token)}`;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = `Pair on ${item.areaName}`;
-      linksContainer.append(link);
-    });
+    await updateCurrentPairingLink(token);
   } catch (error) {
     if (visitorToken !== token) return;
+    pairingLinks = [];
     linksContainer.replaceChildren();
     section.classList.remove('hidden');
     message.textContent = `Could not load phone-pairing options: ${error.message}`;
@@ -201,15 +200,65 @@ async function loadPairingLinks(token) {
   }
 }
 
+async function updateCurrentPairingLink(token) {
+  if (pairingDetectionInFlight || visitorToken !== token || !pairingLinks.length) return;
+  pairingDetectionInFlight = true;
+  const linksContainer = $('#pairing-links');
+  const message = $('#pairing-message');
+  try {
+    const checks = await Promise.all(pairingLinks.map(async (item) => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 1500);
+      try {
+        const response = await fetch(`${item.pairingUrl}/status`, {
+          cache: 'no-store',
+          credentials: 'omit',
+          signal: controller.signal
+        });
+        if (!response.ok) return null;
+        const status = await response.json();
+        return status.areaName === item.areaName ? item : null;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timeout);
+      }
+    }));
+    if (visitorToken !== token) return;
+    const currentLink = checks.find(Boolean);
+    linksContainer.replaceChildren();
+    if (!currentLink) {
+      message.textContent = 'Connect to a router Wi-Fi and allow local-network access if your browser asks. This page checks again automatically.';
+      return;
+    }
+    message.textContent = '';
+    const link = document.createElement('a');
+    link.className = 'secondary pairing-link';
+    link.href = `${currentLink.pairingUrl}/pair?token=${encodeURIComponent(token)}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = `Pair on ${currentLink.areaName}`;
+    linksContainer.append(link);
+  } finally {
+    pairingDetectionInFlight = false;
+  }
+}
+
 function startPairingLinksRefresh(token) {
   clearInterval(pairingLinksTimer);
+  clearInterval(pairingDetectionTimer);
+  pairingLinks = [];
   loadPairingLinks(token);
   pairingLinksTimer = setInterval(() => loadPairingLinks(token), 10000);
+  pairingDetectionTimer = setInterval(() => updateCurrentPairingLink(token), 5000);
 }
 
 function clearQrDisplay() {
   clearInterval(pairingLinksTimer);
+  clearInterval(pairingDetectionTimer);
   pairingLinksTimer = undefined;
+  pairingDetectionTimer = undefined;
+  pairingLinks = [];
   $('#qr-image').removeAttribute('src');
   $('#download-qr').href = '#';
   $('#download-qr').removeAttribute('download');
