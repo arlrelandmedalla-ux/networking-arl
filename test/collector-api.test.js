@@ -108,10 +108,38 @@ test('authenticated router snapshots update a visitor area without visitor heart
   });
   assert.equal(router.response.status, 201);
 
+  const unauthenticatedPairingUpdate = await api('/api/collector/pairing-urls', {
+    method: 'POST',
+    body: { routers: [{ routerIp: '192.168.2.1', pairingUrl: 'http://192.168.2.100:3180' }] }
+  });
+  assert.equal(unauthenticatedPairingUpdate.response.status, 401);
+  const invalidPairingUrl = await api('/api/collector/pairing-urls', {
+    method: 'POST',
+    secret: collectorSecret,
+    body: { routers: [{ routerIp: '192.168.2.1', pairingUrl: 'http://example.com:3180' }] }
+  });
+  assert.equal(invalidPairingUrl.response.status, 400);
+
   const registration = await api('/api/register', {
     method: 'POST',
     body: { name: 'Tracked Visitor', email: 'visitor@example.com' }
   });
+  const pairingUpdate = await api('/api/collector/pairing-urls', {
+    method: 'POST',
+    secret: collectorSecret,
+    body: { routers: [{ routerIp: '192.168.2.1', pairingUrl: 'http://192.168.2.100:3180' }] }
+  });
+  assert.equal(pairingUpdate.response.status, 200);
+  const pairingLinks = await api('/api/visitor/pairing-links', {
+    method: 'POST',
+    body: { token: registration.data.token }
+  });
+  assert.equal(pairingLinks.response.status, 200);
+  assert.deepEqual(pairingLinks.data.links, [{
+    areaName: 'Area 1',
+    pairingUrl: 'http://192.168.2.100:3180'
+  }]);
+
   const scan = await api('/api/admin/scan', {
     method: 'POST',
     cookie,
@@ -119,7 +147,7 @@ test('authenticated router snapshots update a visitor area without visitor heart
   });
   assert.equal(scan.data.action, 'time_in');
   const awaitingDeviceLink = await api('/api/admin/active-users', { cookie });
-  assert.equal(awaitingDeviceLink.data[0].currentArea, 'Waiting for device link');
+  assert.equal(awaitingDeviceLink.data[0].currentArea, 'Waiting for phone pairing');
   assert.equal(awaitingDeviceLink.data[0].currentIp, null);
 
   const device = {
@@ -137,12 +165,17 @@ test('authenticated router snapshots update a visitor area without visitor heart
   assert.equal(snapshot.response.status, 200);
   assert.equal(snapshot.data.areaName, 'Area 1');
 
-  const binding = await api('/api/admin/device-bindings', {
+  const pairing = await api('/api/collector/pair', {
     method: 'POST',
-    cookie,
-    body: { deviceId: device.deviceId, email: 'visitor@example.com' }
+    secret: collectorSecret,
+    body: {
+      token: registration.data.token,
+      routerIp: '192.168.2.1',
+      deviceId: device.deviceId
+    }
   });
-  assert.equal(binding.response.status, 201);
+  assert.equal(pairing.response.status, 200);
+  assert.equal(pairing.data.ok, true);
 
   const heartbeat = await api('/api/visitor/heartbeat', {
     method: 'POST',
@@ -159,6 +192,69 @@ test('authenticated router snapshots update a visitor area without visitor heart
   assert.equal(devices.data.enabled, true);
   assert.equal(devices.data.devices[0].deviceId, device.deviceId);
   assert.equal(devices.data.bindings[0].email, 'visitor@example.com');
+
+  const secondRouter = await api('/api/admin/routers', {
+    method: 'POST',
+    cookie,
+    body: { ipAddress: '192.168.3.1', areaName: 'Area 2' }
+  });
+  assert.equal(secondRouter.response.status, 201);
+  const secondPairingUrl = await api('/api/collector/pairing-urls', {
+    method: 'POST',
+    secret: collectorSecret,
+    body: {
+      routers: [
+        { routerIp: '192.168.2.1', pairingUrl: 'http://192.168.2.100:3180' },
+        { routerIp: '192.168.3.1', pairingUrl: 'http://192.168.3.100:3180' }
+      ]
+    }
+  });
+  assert.equal(secondPairingUrl.response.status, 200);
+  const secondPairingLinks = await api('/api/visitor/pairing-links', {
+    method: 'POST',
+    body: { token: registration.data.token }
+  });
+  assert.equal(secondPairingLinks.data.links.length, 2);
+
+  const movedDeviceSnapshot = await api('/api/collector/snapshot', {
+    method: 'POST',
+    secret: collectorSecret,
+    body: {
+      routerIp: '192.168.3.1',
+      devices: [{ ...device, ipAddress: '192.168.3.101' }]
+    }
+  });
+  assert.equal(movedDeviceSnapshot.response.status, 200);
+  const movedAutomatically = await api('/api/admin/active-users', { cookie });
+  assert.equal(movedAutomatically.data[0].currentArea, 'Area 2');
+  assert.equal(movedAutomatically.data[0].currentIp, '192.168.3.101');
+
+  const secondDevice = {
+    deviceId: 'c'.repeat(64),
+    deviceSuffix: '0003',
+    deviceName: 'Test phone on Area 2',
+    ipAddress: '192.168.3.102',
+    connectionType: 'Wireless'
+  };
+  const secondSnapshot = await api('/api/collector/snapshot', {
+    method: 'POST',
+    secret: collectorSecret,
+    body: { routerIp: '192.168.3.1', devices: [secondDevice] }
+  });
+  assert.equal(secondSnapshot.response.status, 200);
+  const secondPairing = await api('/api/collector/pair', {
+    method: 'POST',
+    secret: collectorSecret,
+    body: {
+      token: registration.data.token,
+      routerIp: '192.168.3.1',
+      deviceId: secondDevice.deviceId
+    }
+  });
+  assert.equal(secondPairing.response.status, 200);
+  const moved = await api('/api/admin/active-users', { cookie });
+  assert.equal(moved.data[0].currentArea, 'Area 2');
+  assert.equal(moved.data[0].currentIp, '192.168.3.102');
 
   const invalidDevice = await api('/api/collector/snapshot', {
     method: 'POST',

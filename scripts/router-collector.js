@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
+const { createPairingServer, findInterfaceForRouter } = require('./router-pairing');
 
 const localEnvPath = path.join(__dirname, '..', '.env.router-collector');
 const ipv4Pattern = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
@@ -161,7 +162,11 @@ async function requestJson(baseUrl, secret, route, options = {}) {
     signal: AbortSignal.timeout(15000)
   });
   const payload = await response.json();
-  if (!response.ok) throw new Error(payload.error || `Collector API returned HTTP ${response.status}.`);
+  if (!response.ok) {
+    const error = new Error(payload.error || `Collector API returned HTTP ${response.status}.`);
+    error.status = response.status;
+    throw error;
+  }
   return payload;
 }
 
@@ -174,12 +179,18 @@ async function main() {
   const appUrl = String(process.env.COLLECTOR_APP_URL || '').trim();
   const secret = String(process.env.COLLECTOR_SECRET || '');
   const interval = Number(process.env.COLLECTOR_INTERVAL_MS || 15000);
+  const pairingPort = Number(process.env.COLLECTOR_PAIRING_PORT || 3180);
   if (!appUrl || !/^https?:\/\//i.test(appUrl)) throw new Error('Set COLLECTOR_APP_URL to the deployed app URL.');
   if (Buffer.byteLength(secret) < 32) throw new Error('Set COLLECTOR_SECRET to the same random secret as ROUTER_COLLECTOR_SECRET (32 bytes minimum).');
   if (!Number.isSafeInteger(interval) || interval < 5000) throw new Error('COLLECTOR_INTERVAL_MS must be an integer of at least 5000.');
+  if (!Number.isSafeInteger(pairingPort) || pairingPort < 1024 || pairingPort > 65535) {
+    throw new Error('COLLECTOR_PAIRING_PORT must be an integer between 1024 and 65535.');
+  }
 
   const baseUrl = new URL(appUrl).toString().replace(/\/+$/, '');
   const contexts = new Map();
+  const pairingSnapshots = new Map();
+  const pairingServers = new Map();
   let stopping = false;
   process.once('SIGINT', () => { stopping = true; });
   process.once('SIGTERM', () => { stopping = true; });
@@ -197,6 +208,58 @@ async function main() {
           contexts.delete(ipAddress);
         }
       }
+      for (const [ipAddress, pairing] of pairingServers) {
+        if (!configuredIps.has(ipAddress)) {
+          await new Promise((resolve) => pairing.server.close(resolve));
+          pairingServers.delete(ipAddress);
+          pairingSnapshots.delete(ipAddress);
+        }
+      }
+
+      const pairingEndpoints = [];
+      for (const router of routers) {
+        const localInterface = findInterfaceForRouter(router.ipAddress);
+        const existing = pairingServers.get(router.ipAddress);
+        if (!localInterface) {
+          if (existing) {
+            await new Promise((resolve) => existing.server.close(resolve));
+            pairingServers.delete(router.ipAddress);
+          }
+          console.error(`${router.areaName}: no local IPv4 interface found for router ${router.ipAddress}; visitor pairing is unavailable.`);
+          pairingEndpoints.push({ routerIp: router.ipAddress, pairingUrl: null });
+          continue;
+        }
+
+        if (!existing || existing.address !== localInterface.address) {
+          if (existing) await new Promise((resolve) => existing.server.close(resolve));
+          const server = createPairingServer({
+            routerIp: router.ipAddress,
+            areaName: router.areaName,
+            getSnapshot: () => pairingSnapshots.get(router.ipAddress),
+            pairDevice: ({ token, deviceId, routerIp }) => requestJson(baseUrl, secret, '/api/collector/pair', {
+              method: 'POST',
+              body: { token, deviceId, routerIp }
+            })
+          });
+          await new Promise((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(pairingPort, localInterface.address, () => {
+              server.removeListener('error', reject);
+              resolve();
+            });
+          });
+          pairingServers.set(router.ipAddress, { server, address: localInterface.address });
+          console.log(`${router.areaName} phone-pairing endpoint is ready at http://${localInterface.address}:${pairingPort}.`);
+        }
+        pairingEndpoints.push({
+          routerIp: router.ipAddress,
+          pairingUrl: `http://${localInterface.address}:${pairingPort}`
+        });
+      }
+      await requestJson(baseUrl, secret, '/api/collector/pairing-urls', {
+        method: 'POST',
+        body: { routers: pairingEndpoints }
+      });
 
       for (const router of routers) {
         try {
@@ -219,6 +282,7 @@ async function main() {
             method: 'POST',
             body: { routerIp: router.ipAddress, devices }
           });
+          pairingSnapshots.set(router.ipAddress, { observedAt: Date.now(), devices });
           console.log(`${result.areaName}: ${result.deviceCount} connected device(s) recorded.`);
         } catch (error) {
           console.error(`${router.areaName} (${router.ipAddress}) was not updated: ${error.message}`);
@@ -227,7 +291,19 @@ async function main() {
       await new Promise((resolve) => setTimeout(resolve, interval));
     }
   } finally {
-    await Promise.all([...contexts.values()].map((context) => context.close()));
+    try {
+      const { routers } = await requestJson(baseUrl, secret, '/api/collector/config');
+      await requestJson(baseUrl, secret, '/api/collector/pairing-urls', {
+        method: 'POST',
+        body: { routers: routers.map((router) => ({ routerIp: router.ipAddress, pairingUrl: null })) }
+      });
+    } catch (error) {
+      console.error(`Could not clear published phone-pairing URLs: ${error.message}`);
+    }
+    await Promise.all([
+      ...[...contexts.values()].map((context) => context.close()),
+      ...[...pairingServers.values()].map((pairing) => new Promise((resolve) => pairing.server.close(resolve)))
+    ]);
   }
 }
 

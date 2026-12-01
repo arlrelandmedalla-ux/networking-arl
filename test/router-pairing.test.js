@@ -1,0 +1,88 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const {
+  createPairingServer,
+  findInterfaceForRouter,
+  normalizeRemoteIpv4
+} = require('../scripts/router-pairing');
+
+test('pairing server links only the device matching the request IP', async (t) => {
+  const token = 'a'.repeat(32);
+  const deviceId = 'b'.repeat(64);
+  const paired = [];
+  const server = createPairingServer({
+    routerIp: '192.168.2.1',
+    areaName: 'Area 1',
+    getSnapshot: () => ({
+      observedAt: Date.now(),
+      devices: [{ deviceId, ipAddress: '127.0.0.1' }]
+    }),
+    pairDevice: async (request) => paired.push(request)
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/pair?token=${token}`);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Phone paired/);
+  assert.deepEqual(paired, [{ token, routerIp: '192.168.2.1', deviceId }]);
+});
+
+test('pairing server rejects stale snapshots', async (t) => {
+  const server = createPairingServer({
+    routerIp: '192.168.2.1',
+    areaName: 'Area 1',
+    getSnapshot: () => ({
+      observedAt: Date.now() - 61000,
+      devices: [{ deviceId: 'b'.repeat(64), ipAddress: '127.0.0.1' }]
+    }),
+    pairDevice: async () => assert.fail('stale snapshot must not pair')
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+
+  const token = 'a'.repeat(32);
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/pair?token=${token}`);
+  assert.equal(response.status, 503);
+});
+
+test('pairing server rejects an IP that is not in the router snapshot', async (t) => {
+  const server = createPairingServer({
+    routerIp: '192.168.2.1',
+    areaName: 'Area 1',
+    getSnapshot: () => ({
+      observedAt: Date.now(),
+      devices: [{ deviceId: 'b'.repeat(64), ipAddress: '127.0.0.2' }]
+    }),
+    pairDevice: async () => assert.fail('unmatched client must not pair')
+  });
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/pair?token=${'a'.repeat(32)}`);
+  assert.equal(response.status, 409);
+});
+
+test('router interface selection matches IPv4 network masks', () => {
+  const interfaces = {
+    loopback: [{ address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4', internal: true }],
+    wifi: [{ address: '192.168.2.100', netmask: '255.255.255.0', family: 'IPv4', internal: false }],
+    ethernet: [{ address: '192.168.3.100', netmask: '255.255.255.0', family: 4, internal: false }]
+  };
+
+  assert.deepEqual(findInterfaceForRouter('192.168.3.1', interfaces), {
+    name: 'ethernet',
+    address: '192.168.3.100'
+  });
+  assert.equal(findInterfaceForRouter('192.168.4.1', interfaces), null);
+  assert.equal(normalizeRemoteIpv4('::ffff:192.168.3.42'), '192.168.3.42');
+});

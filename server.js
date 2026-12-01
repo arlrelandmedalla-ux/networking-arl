@@ -63,6 +63,37 @@ function validIpv4(value) {
   return parts.length === 4 && parts.every((part) => /^\d+$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
 }
 
+function validPrivateIpv4(value) {
+  if (!validIpv4(value)) return false;
+  const [first, second] = value.split('.').map(Number);
+  return first === 10
+    || (first === 172 && second >= 16 && second <= 31)
+    || (first === 192 && second === 168);
+}
+
+function validPairingUrl(value) {
+  if (value === null) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:'
+      && validPrivateIpv4(url.hostname)
+      && Boolean(url.port)
+      && url.pathname === '/'
+      && !url.search
+      && !url.hash
+      && !url.username
+      && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function timestampMilliseconds(value) {
+  if (!value) return NaN;
+  const normalized = value.includes('T') ? value : `${value.replace(' ', 'T')}Z`;
+  return Date.parse(normalized);
+}
+
 function requireAdmin(request, response, next) {
   if (!request.session.adminId) return response.status(401).json({ error: 'Admin login required.' });
   next();
@@ -291,6 +322,84 @@ app.post('/api/collector/snapshot', requireCollector, asyncRoute(async (request,
   } catch (error) {
     if (error.code === 'ROUTER_NOT_CONFIGURED') {
       return response.status(400).json({ error: error.message });
+    }
+    throw error;
+  }
+}));
+
+app.post('/api/collector/pairing-urls', requireCollector, asyncRoute(async (request, response) => {
+  const routers = request.body.routers;
+  if (!Array.isArray(routers) || routers.length > 50 || routers.some((entry) => (
+    !entry
+    || !validIpv4(entry.routerIp)
+    || !validPairingUrl(entry.pairingUrl)
+  ))) {
+    return response.status(400).json({ error: 'Provide pairing URLs for configured routers.' });
+  }
+
+  const store = await storePromise;
+  try {
+    for (const router of routers) {
+      await store.updateRouterPairingUrl(router.routerIp, router.pairingUrl);
+    }
+  } catch (error) {
+    if (error.code === 'ROUTER_NOT_CONFIGURED') {
+      return response.status(400).json({ error: error.message });
+    }
+    throw error;
+  }
+  response.json({ ok: true });
+}));
+
+app.post('/api/visitor/pairing-links', asyncRoute(async (request, response) => {
+  const token = String(request.body.token || '');
+  if (!/^[A-Za-z0-9_-]{32}$/.test(token)) {
+    return response.status(400).json({ error: 'Provide a valid visitor QR code.' });
+  }
+  const store = await storePromise;
+  const user = await store.getUserByToken(token);
+  if (!user) return response.status(404).json({ error: 'Visitor QR code not found.' });
+  if (user.daily_key !== currentDayKey()) {
+    return response.status(410).json({ error: 'Visitor QR code expired.' });
+  }
+  const routers = collectorTrackingEnabled ? await store.listRouters() : [];
+  response.json({
+    enabled: collectorTrackingEnabled,
+    links: routers.filter((router) => router.pairingUrl
+      && Number.isFinite(timestampMilliseconds(router.pairingUpdatedAt))
+      && Date.now() - timestampMilliseconds(router.pairingUpdatedAt) <= 60000).map((router) => ({
+      areaName: router.areaName,
+      pairingUrl: router.pairingUrl
+    }))
+  });
+}));
+
+app.post('/api/collector/pair', requireCollector, asyncRoute(async (request, response) => {
+  const token = String(request.body.token || '');
+  const deviceId = String(request.body.deviceId || '');
+  const routerIp = String(request.body.routerIp || '');
+  if (!/^[A-Za-z0-9_-]{32}$/.test(token) || !/^[a-f0-9]{64}$/.test(deviceId) || !validIpv4(routerIp)) {
+    return response.status(400).json({ error: 'Provide a valid QR code and detected router device.' });
+  }
+
+  const store = await storePromise;
+  const user = await store.getUserByToken(token);
+  if (!user) return response.status(404).json({ error: 'Visitor QR code not found.' });
+  if (user.daily_key !== currentDayKey()) {
+    return response.status(410).json({ error: 'Visitor QR code expired.' });
+  }
+  try {
+    const binding = await store.bindDeviceToVisitor(deviceId, user.email, routerIp);
+    response.json({ ok: true, deviceSuffix: binding.deviceSuffix });
+  } catch (error) {
+    if (error.code === 'DEVICE_NOT_ONLINE') {
+      return response.status(409).json({ error: 'This phone is not currently connected to the selected router.' });
+    }
+    if (error.code === 'DEVICE_ALREADY_BOUND') {
+      return response.status(409).json({ error: 'This router device is linked to a different visitor.' });
+    }
+    if (error.code === 'ROUTER_NOT_CONFIGURED') {
+      return response.status(400).json({ error: 'The selected router is not configured.' });
     }
     throw error;
   }

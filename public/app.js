@@ -149,8 +149,42 @@ function showQrResult(registration) {
   $('#register-form').classList.add('hidden');
   $('#qr-result').classList.remove('hidden');
   $('#user-message').textContent = '';
+  loadPairingLinks(registration.token);
   startDailyExpiry(registration.expiresAt);
   startVisitorHeartbeat(registration.token);
+}
+
+async function loadPairingLinks(token) {
+  const section = $('#pairing-section');
+  const linksContainer = $('#pairing-links');
+  const message = $('#pairing-message');
+  section.classList.add('hidden');
+  linksContainer.replaceChildren();
+  message.textContent = '';
+  try {
+    const result = await api('/api/visitor/pairing-links', {
+      method: 'POST',
+      body: JSON.stringify({ token })
+    });
+    if (!result.enabled) return;
+    section.classList.remove('hidden');
+    if (!result.links.length) {
+      message.textContent = 'Phone pairing is not ready yet. Start the local router collector, then refresh this QR page.';
+      return;
+    }
+    result.links.forEach((item) => {
+      const link = document.createElement('a');
+      link.className = 'secondary pairing-link';
+      link.href = `${item.pairingUrl}/pair?token=${encodeURIComponent(token)}`;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = `Pair on ${item.areaName}`;
+      linksContainer.append(link);
+    });
+  } catch (error) {
+    section.classList.remove('hidden');
+    message.textContent = `Could not load phone-pairing options: ${error.message}`;
+  }
 }
 
 function clearQrDisplay() {
@@ -293,7 +327,7 @@ async function loadActiveUsers() {
     const row = document.createElement('tr');
     const ipCell = user.currentIp
       ? escapeHtml(user.currentIp)
-      : '<span title="Link this visitor device by email in Connected-device tracking">Link device in Connected-device tracking</span>';
+      : '<span title="Pair this phone from its visitor QR page">Pair phone from QR page</span>';
     row.innerHTML = `<td>${user.id}</td><td>${escapeHtml(user.name)}</td><td>${escapeHtml(user.email || '—')}</td><td>${escapeHtml(user.currentArea || 'Unmapped')}</td><td>${ipCell}</td><td>${formatTime(user.timeIn)}</td><td>${formatTime(user.timeOut)}</td>`;
     body.append(row);
   });

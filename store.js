@@ -62,6 +62,8 @@ function initializeSqlite(databasePath = process.env.SQLITE_DATABASE_PATH
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ip_address TEXT NOT NULL UNIQUE,
       area_name TEXT NOT NULL,
+      pairing_url TEXT,
+      pairing_updated_at TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS visits (
@@ -100,6 +102,9 @@ function initializeSqlite(databasePath = process.env.SQLITE_DATABASE_PATH
   if (!userColumns.includes('daily_key')) database.exec('ALTER TABLE users ADD COLUMN daily_key TEXT');
   if (!userColumns.includes('time_in')) database.exec('ALTER TABLE users ADD COLUMN time_in TEXT');
   if (!userColumns.includes('time_out')) database.exec('ALTER TABLE users ADD COLUMN time_out TEXT');
+  const routerColumns = database.prepare('PRAGMA table_info(routers)').all().map((column) => column.name);
+  if (!routerColumns.includes('pairing_url')) database.exec('ALTER TABLE routers ADD COLUMN pairing_url TEXT');
+  if (!routerColumns.includes('pairing_updated_at')) database.exec('ALTER TABLE routers ADD COLUMN pairing_updated_at TEXT');
   const visitColumns = database.prepare('PRAGMA table_info(visits)').all().map((column) => column.name);
   if (!visitColumns.includes('legacy_user_id')) database.exec('ALTER TABLE visits ADD COLUMN legacy_user_id INTEGER');
   if (!visitColumns.includes('last_seen_at')) {
@@ -264,7 +269,17 @@ function createSqliteStore(database) {
       return database.prepare('SELECT id, password_hash FROM admins WHERE username = ?').get(email) || null;
     },
     async listRouters() {
-      return database.prepare('SELECT id, ip_address AS ipAddress, area_name AS areaName FROM routers ORDER BY id').all();
+      return database.prepare(`SELECT id, ip_address AS ipAddress, area_name AS areaName,
+        pairing_url AS pairingUrl, pairing_updated_at AS pairingUpdatedAt FROM routers ORDER BY id`).all();
+    },
+    async updateRouterPairingUrl(ipAddress, pairingUrl) {
+      const result = database.prepare(`UPDATE routers SET pairing_url = ?, pairing_updated_at = ?
+        WHERE ip_address = ?`).run(pairingUrl, timestamp(), ipAddress);
+      if (!result.changes) {
+        const error = new Error('The pairing URL refers to an unconfigured router.');
+        error.code = 'ROUTER_NOT_CONFIGURED';
+        throw error;
+      }
     },
     async addRouter(ipAddress, areaName) {
       try {
@@ -326,11 +341,13 @@ function createSqliteStore(database) {
         FROM device_bindings ORDER BY email, device_name
       `).all();
     },
-    async bindDeviceToVisitor(deviceId, email) {
-      const snapshot = database.prepare(`
+    async bindDeviceToVisitor(deviceId, email, routerIp) {
+      const snapshots = database.prepare(`
         SELECT devices_json, observed_at, area_name FROM router_snapshots
-        WHERE datetime(observed_at) >= datetime('now', '-60 seconds')
-      `).all().find((item) => JSON.parse(item.devices_json).some((device) => device.deviceId === deviceId));
+        ${routerIp ? 'WHERE router_ip = ? AND' : 'WHERE'}
+        datetime(observed_at) >= datetime('now', '-60 seconds')
+      `).all(...(routerIp ? [routerIp] : []));
+      const snapshot = snapshots.find((item) => JSON.parse(item.devices_json).some((device) => device.deviceId === deviceId));
       if (!snapshot) {
         const error = new Error('That device is not currently connected to a configured router.');
         error.code = 'DEVICE_NOT_ONLINE';
@@ -359,7 +376,7 @@ function createSqliteStore(database) {
       return database.prepare(`
         SELECT users.id, users.name, users.email,
           CASE
-            WHEN visits.current_ip IS NULL THEN 'Waiting for device link'
+            WHEN visits.current_ip IS NULL THEN 'Waiting for phone pairing'
             WHEN visits.last_seen_at IS NULL OR datetime(visits.last_seen_at) < datetime('now', '-60 seconds')
             THEN 'Disconnected'
             ELSE visits.current_area
@@ -679,7 +696,23 @@ async function createFirestoreStore() {
       const snapshot = await routers.get();
       return snapshot.docs.map((doc) => doc.data())
         .sort((left, right) => left.id - right.id)
-        .map((router) => ({ id: router.id, ipAddress: router.ip_address, areaName: router.area_name }));
+        .map((router) => ({
+          id: router.id,
+          ipAddress: router.ip_address,
+          areaName: router.area_name,
+          pairingUrl: router.pairing_url || null,
+          pairingUpdatedAt: router.pairing_updated_at || null
+        }));
+    },
+    async updateRouterPairingUrl(ipAddress, pairingUrl) {
+      const ref = routers.doc(ipAddress);
+      const router = await ref.get();
+      if (!router.exists) {
+        const error = new Error('The pairing URL refers to an unconfigured router.');
+        error.code = 'ROUTER_NOT_CONFIGURED';
+        throw error;
+      }
+      await ref.update({ pairing_url: pairingUrl, pairing_updated_at: timestamp() });
     },
     async addRouter(ipAddress, areaName) {
       const ref = routers.doc(ipAddress);
@@ -751,11 +784,14 @@ async function createFirestoreStore() {
         createdAt: document.data().created_at
       }));
     },
-    async bindDeviceToVisitor(deviceId, email) {
-      const snapshots = await routerSnapshots.get();
+    async bindDeviceToVisitor(deviceId, email, routerIp) {
+      const snapshots = routerIp
+        ? [await routerSnapshots.doc(routerIp).get()]
+        : (await routerSnapshots.get()).docs;
       let device = null;
       let areaName = null;
-      for (const snapshot of snapshots.docs) {
+      for (const snapshot of snapshots) {
+        if (!snapshot.exists) continue;
         const data = snapshot.data();
         if (timestampMilliseconds(data.observed_at) < Date.now() - 60000) continue;
         device = data.devices.find((entry) => entry.deviceId === deviceId);
@@ -819,7 +855,7 @@ async function createFirestoreStore() {
           name: user.name,
           email: user.email,
           currentArea: !visit.current_ip
-            ? 'Waiting for device link'
+            ? 'Waiting for phone pairing'
             : !Number.isFinite(lastSeen) || lastSeen < threshold ? 'Disconnected' : visit.current_area,
           currentIp: visit.current_ip,
           timeIn: visit.time_in,

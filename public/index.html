@@ -36,6 +36,11 @@
         <div id="qr-result" class="qr-result hidden">
           <img id="qr-image" alt="Your daily area QR code">
           <p id="qr-caption"></p>
+          <div id="pairing-section" class="pairing-section hidden">
+            <p class="muted">Optional: pair this phone once on each router Wi-Fi. After pairing, tracking can continue even when you close this page.</p>
+            <div id="pairing-links" class="pairing-links"></div>
+            <p id="pairing-message" class="message" role="status"></p>
+          </div>
           <a id="download-qr" class="secondary download-button" href="#" download>
             <svg class="download-icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 3v12m0 0 5-5m-5 5-5-5M4 19v2h16v-2"></path>
@@ -90,7 +95,7 @@
               </div>
               <div class="card">
                 <div class="table-heading">
-                  <div><h3>Connected-device tracking</h3><p class="muted">Kailangan ng collector na tumatakbo sa laptop at nakakonekta sa parehong router networks. Mag-link ng device sa visitor email nang isang beses.</p></div>
+                  <div><h3>Connected-device tracking</h3><p class="muted">Kailangan ng collector na tumatakbo sa laptop at nakakonekta sa parehong router networks. Visitors should pair their phone from the QR page once per Wi-Fi network. Email linking below is only a manual fallback.</p></div>
                   <button id="refresh-collector-devices" class="secondary" type="button">Refresh devices</button>
                 </div>
                 <p id="collector-message" class="message" role="status"></p>
