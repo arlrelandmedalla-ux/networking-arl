@@ -73,14 +73,15 @@ function parseConnectedRows(rows, leases, deviceIdSecret) {
 }
 
 async function visibleText(page, text) {
-  const matches = await page.locator('li, a, button, [role="button"], [role="menuitem"], div, span')
+  const selector = 'li, a, button, [role="button"], [role="menuitem"], tr, td, th, [role="row"], [role="cell"], div, span';
+  const matches = await page.locator(selector)
     .evaluateAll((elements, expected) => elements
       .map((element, index) => ({ element, index, text: element.innerText?.trim() || '' }))
       .filter(({ element, text }) => element.getClientRects().length > 0
         && text.split(/\s+/).join(' ') === expected)
       .map(({ index }) => index), text);
   for (const index of matches) {
-    const match = page.locator('li, a, button, [role="button"], [role="menuitem"], div, span').nth(index);
+    const match = page.locator(selector).nth(index);
     if (await match.isVisible()) return match;
   }
   throw new Error(`Router menu item "${text}" was not found or visible.`);
