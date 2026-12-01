@@ -1,4 +1,5 @@
 const $ = (selector) => document.querySelector(selector);
+const visitorSessionStore = window.VisitorSessionStore.createVisitorSessionStore();
 let visitorEmail = '';
 let visitorToken = '';
 let dailyExpiryTimer;
@@ -29,6 +30,84 @@ async function api(url, options = {}) {
   return data;
 }
 
+function saveVisitorSession(registration = null, name = $('#name').value) {
+  const session = {
+    email: visitorEmail,
+    name,
+    registration: registration ? {
+      id: registration.id,
+      token: registration.token,
+      expiresAt: registration.expiresAt
+    } : null
+  };
+  try {
+    visitorSessionStore.write(session);
+    return '';
+  } catch (error) {
+    return `Could not preserve your visitor session in this tab: ${error.message}`;
+  }
+}
+
+function clearVisitorSession() {
+  try {
+    visitorSessionStore.clear();
+    return '';
+  } catch (error) {
+    return `Could not clear this tab's saved visitor session: ${error.message}`;
+  }
+}
+
+function restoreVisitorSession() {
+  let savedSession;
+  try {
+    savedSession = visitorSessionStore.read();
+    if (!savedSession) return;
+  } catch (error) {
+    const clearError = clearVisitorSession();
+    $('#email-message').textContent = `Could not restore your visitor session: ${error.message}${clearError ? ` ${clearError}` : ''}`;
+    return;
+  }
+
+  const registration = savedSession?.registration;
+  const validSession = savedSession
+    && typeof savedSession.email === 'string'
+    && typeof savedSession.name === 'string'
+    && (registration === null || (
+      registration
+      && (typeof registration.id === 'string' || typeof registration.id === 'number')
+      && typeof registration.token === 'string'
+      && /^[A-Za-z0-9_-]{32}$/.test(registration.token)
+      && typeof registration.expiresAt === 'string'
+      && Number.isFinite(Date.parse(registration.expiresAt))
+    ));
+  if (!validSession) {
+    const clearError = clearVisitorSession();
+    $('#email-message').textContent = `The saved visitor session is invalid.${clearError ? ` ${clearError}` : ''}`;
+    return;
+  }
+
+  visitorEmail = savedSession.email;
+  $('#email').value = visitorEmail;
+  $('#welcome-card').classList.add('hidden');
+  $('#registration-card').classList.remove('hidden');
+  if (!registration) {
+    $('#register-form').classList.remove('hidden');
+    $('#qr-result').classList.add('hidden');
+    $('#name').value = savedSession.name;
+    return;
+  }
+
+  if (Date.parse(registration.expiresAt) <= Date.now()) {
+    expireDailyQr();
+    return;
+  }
+
+  showQrResult({
+    ...registration,
+    name: savedSession.name
+  });
+}
+
 function stopVisitorHeartbeat() {
   clearInterval(visitorHeartbeatTimer);
   visitorHeartbeatTimer = undefined;
@@ -45,9 +124,7 @@ async function sendVisitorHeartbeat() {
     }
   } catch (error) {
     if (error.status === 404 || error.status === 410) {
-      stopVisitorHeartbeat();
-      visitorToken = '';
-      $('#user-message').textContent = error.message;
+      expireDailyQr(error.message);
     } else {
       $('#user-message').textContent = 'Could not update your network location. Check your connection.';
     }
@@ -94,14 +171,17 @@ $('#email-form').addEventListener('submit', async (event) => {
     visitorEmail = email;
     $('#email-message').textContent = '';
     if (result.requiresPassword) {
+      clearVisitorSession();
+      visitorEmail = '';
       $('#user-view').classList.add('hidden');
       $('#admin-view').classList.remove('hidden');
       $('#admin-email').value = email;
       $('#password').focus();
     } else {
+      const sessionError = saveVisitorSession(null, '');
       $('#welcome-card').classList.add('hidden');
       $('#registration-card').classList.remove('hidden');
-      $('#user-message').textContent = '';
+      $('#user-message').textContent = sessionError;
       $('#register-form').classList.remove('hidden');
       $('#qr-result').classList.add('hidden');
       if (result.registration) {
@@ -145,6 +225,12 @@ $('#register-form').addEventListener('submit', async (event) => {
   } catch (error) { $('#user-message').textContent = error.message; }
 });
 
+$('#name').addEventListener('input', () => {
+  if (visitorEmail && !visitorToken) {
+    $('#user-message').textContent = saveVisitorSession(null, $('#name').value);
+  }
+});
+
 function showQrResult(registration) {
   $('#name').value = registration.name;
   const qrUrl = `/api/qr/${encodeURIComponent(registration.token)}.png`;
@@ -157,6 +243,7 @@ function showQrResult(registration) {
   $('#register-form').classList.add('hidden');
   $('#qr-result').classList.remove('hidden');
   $('#user-message').textContent = '';
+  $('#user-message').textContent = saveVisitorSession(registration, registration.name);
   startDailyExpiry(registration.expiresAt);
   startVisitorHeartbeat(registration.token);
   startPairingLinksRefresh(registration.token);
@@ -265,16 +352,17 @@ function clearQrDisplay() {
   $('#qr-caption').textContent = '';
 }
 
-function expireDailyQr() {
+function expireDailyQr(message = 'Your QR code expired at midnight. Re-enter your email to generate today’s QR code.') {
   clearTimeout(dailyExpiryTimer);
   stopVisitorHeartbeat();
   visitorToken = '';
+  const clearError = clearVisitorSession();
   clearQrDisplay();
   $('#registration-card').classList.add('hidden');
   $('#welcome-card').classList.remove('hidden');
   $('#email').value = visitorEmail;
   $('#name').value = '';
-  $('#email-message').textContent = 'Your QR code expired at midnight. Re-enter your email to generate today’s QR code.';
+  $('#email-message').textContent = `${message}${clearError ? ` ${clearError}` : ''}`;
 }
 
 function startDailyExpiry(expiresAt) {
@@ -290,12 +378,13 @@ $('#done-button').addEventListener('click', () => {
   stopVisitorHeartbeat();
   visitorToken = '';
   visitorEmail = '';
+  const clearError = clearVisitorSession();
   clearQrDisplay();
   $('#registration-card').classList.add('hidden');
   $('#welcome-card').classList.remove('hidden');
   $('#email').value = '';
   $('#name').value = '';
-  $('#email-message').textContent = '';
+  $('#email-message').textContent = clearError;
 });
 
 const routerDraftKey = 'qr-area-tracker.router-draft';
@@ -456,7 +545,21 @@ $('#records-table').addEventListener('click', async (event) => {
     $('#records-message').textContent = error.message;
   }
 });
-async function showDashboard() { $('#user-view').classList.add('hidden'); $('#admin-view').classList.remove('hidden'); $('#login-card').classList.add('hidden'); $('#dashboard').classList.remove('hidden'); await loadRouters(); await loadActiveUsers(); await loadCollectorDevices(); }
+async function showDashboard() {
+  clearTimeout(dailyExpiryTimer);
+  stopVisitorHeartbeat();
+  visitorToken = '';
+  visitorEmail = '';
+  clearVisitorSession();
+  clearQrDisplay();
+  $('#user-view').classList.add('hidden');
+  $('#admin-view').classList.remove('hidden');
+  $('#login-card').classList.add('hidden');
+  $('#dashboard').classList.remove('hidden');
+  await loadRouters();
+  await loadActiveUsers();
+  await loadCollectorDevices();
+}
 
 $('#toggle-collector-devices').addEventListener('click', () => {
   showAllCollectorDevices = !showAllCollectorDevices;
@@ -570,4 +673,5 @@ setInterval(() => {
     loadCollectorDevices();
   }
 }, 10000);
+restoreVisitorSession();
 api('/api/admin/me').then((result) => { if (result.authenticated) showDashboard(); });
