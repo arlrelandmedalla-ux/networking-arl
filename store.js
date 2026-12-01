@@ -354,12 +354,6 @@ function createSqliteStore(database) {
         throw error;
       }
       const device = JSON.parse(snapshot.devices_json).find((item) => item.deviceId === deviceId);
-      const existing = database.prepare('SELECT email FROM device_bindings WHERE device_id = ?').get(deviceId);
-      if (existing && existing.email !== email) {
-        const error = new Error('That device is already linked to another visitor.');
-        error.code = 'DEVICE_ALREADY_BOUND';
-        throw error;
-      }
       database.prepare(`
         INSERT INTO device_bindings (device_id, email, device_suffix, device_name)
         VALUES (?, ?, ?, ?)
@@ -808,11 +802,6 @@ async function createFirestoreStore() {
       const ref = deviceBindings.doc(deviceId);
       const binding = await firestore.runTransaction(async (transaction) => {
         const existing = await transaction.get(ref);
-        if (existing.exists && existing.data().email !== email) {
-          const error = new Error('That device is already linked to another visitor.');
-          error.code = 'DEVICE_ALREADY_BOUND';
-          throw error;
-        }
         const binding = {
           email,
           device_suffix: device.deviceSuffix,

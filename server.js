@@ -395,9 +395,6 @@ app.post('/api/collector/pair', requireCollector, asyncRoute(async (request, res
     if (error.code === 'DEVICE_NOT_ONLINE') {
       return response.status(409).json({ error: 'This phone is not currently connected to the selected router.' });
     }
-    if (error.code === 'DEVICE_ALREADY_BOUND') {
-      return response.status(409).json({ error: 'This router device is linked to a different visitor.' });
-    }
     if (error.code === 'ROUTER_NOT_CONFIGURED') {
       return response.status(400).json({ error: 'The selected router is not configured.' });
     }
@@ -407,43 +404,24 @@ app.post('/api/collector/pair', requireCollector, asyncRoute(async (request, res
 
 app.get('/api/admin/collector/devices', requireAdmin, asyncRoute(async (request, response) => {
   const store = await storePromise;
-  const [devices, bindings] = await Promise.all([
+  const [devices, routers] = await Promise.all([
     store.listRouterSnapshots(),
-    store.listDeviceBindings()
+    store.listRouters()
   ]);
-  response.json({ enabled: collectorTrackingEnabled, devices, bindings });
-}));
-
-app.get('/api/admin/device-bindings', requireAdmin, asyncRoute(async (request, response) => {
-  const store = await storePromise;
-  response.json(await store.listDeviceBindings());
-}));
-
-app.post('/api/admin/device-bindings', requireAdmin, asyncRoute(async (request, response) => {
-  const deviceId = String(request.body.deviceId || '').trim();
-  const email = String(request.body.email || '').trim().toLowerCase();
-  if (!/^[a-f0-9]{64}$/.test(deviceId) || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return response.status(400).json({ error: 'Provide a valid detected device and visitor email address.' });
-  }
-  try {
-    const store = await storePromise;
-    response.status(201).json(await store.bindDeviceToVisitor(deviceId, email));
-  } catch (error) {
-    if (error.code === 'DEVICE_NOT_ONLINE') return response.status(409).json({ error: error.message });
-    if (error.code === 'DEVICE_ALREADY_BOUND') return response.status(409).json({ error: error.message });
-    throw error;
-  }
-}));
-
-app.delete('/api/admin/device-bindings/:deviceId', requireAdmin, asyncRoute(async (request, response) => {
-  const deviceId = String(request.params.deviceId || '');
-  if (!/^[a-f0-9]{64}$/.test(deviceId)) {
-    return response.status(400).json({ error: 'Provide a valid device ID.' });
-  }
-  const store = await storePromise;
-  const deleted = await store.deleteDeviceBinding(deviceId);
-  if (!deleted) return response.status(404).json({ error: 'Device link not found.' });
-  response.status(204).end();
+  const lastCollector = routers
+    .map((router) => ({
+      observedAt: timestampMilliseconds(router.pairingUpdatedAt),
+      value: router.pairingUpdatedAt
+    }))
+    .filter((entry) => Number.isFinite(entry.observedAt))
+    .sort((left, right) => right.observedAt - left.observedAt)[0];
+  const age = lastCollector ? Date.now() - lastCollector.observedAt : Infinity;
+  response.set('Cache-Control', 'no-store').json({
+    enabled: collectorTrackingEnabled,
+    collectorOnline: collectorTrackingEnabled && age >= -30000 && age <= 60000,
+    lastCollectorSeenAt: lastCollector?.value || null,
+    devices
+  });
 }));
 
 app.get('/api/admin/active-users', requireAdmin, asyncRoute(async (request, response) => {

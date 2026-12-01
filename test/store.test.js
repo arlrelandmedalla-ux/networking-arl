@@ -101,9 +101,23 @@ test('router snapshots update linked visitor areas without browser heartbeats', 
   assert.equal((await store.listRouterSnapshots())[0].deviceId, device.deviceId);
   assert.equal((await store.listDeviceBindings())[0].email, 'linked@example.com');
 
+  const secondRegistration = await store.createOrGetVisitor({
+    name: 'Second Visitor',
+    email: 'second@example.com',
+    dailyKey,
+    token: 'second-visitor-token',
+    ip: null
+  });
+  const secondVisit = await store.toggleVisit(secondRegistration.user.qr_token, dailyKey);
+  await store.bindDeviceToVisitor(device.deviceId, 'second@example.com', '192.168.2.1');
+  await store.saveRouterSnapshot('192.168.2.1', [{ ...device, ipAddress: '192.168.2.103' }], dailyKey);
+  const visitors = await store.listActiveUsers(dailyKey);
+  assert.equal(visitors.find((user) => user.id === secondRegistration.user.id).currentIp, '192.168.2.103');
+
   await assert.rejects(
     store.saveRouterSnapshot('192.168.3.1', [device], dailyKey),
     (error) => error.code === 'ROUTER_NOT_CONFIGURED'
   );
   assert.equal(await store.deleteVisit(visit.visitId), true);
+  assert.equal(await store.deleteVisit(secondVisit.visitId), true);
 });

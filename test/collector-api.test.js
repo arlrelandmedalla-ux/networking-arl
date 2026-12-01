@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const test = require('node:test');
+const { DatabaseSync } = require('node:sqlite');
 
 async function availablePort() {
   const server = net.createServer();
@@ -190,8 +191,10 @@ test('authenticated router snapshots update a visitor area without visitor heart
 
   const devices = await api('/api/admin/collector/devices', { cookie });
   assert.equal(devices.data.enabled, true);
+  assert.equal(devices.data.collectorOnline, true);
+  assert.ok(devices.data.lastCollectorSeenAt);
+  assert.equal(devices.response.headers.get('cache-control'), 'no-store');
   assert.equal(devices.data.devices[0].deviceId, device.deviceId);
-  assert.equal(devices.data.bindings[0].email, 'visitor@example.com');
 
   const secondRouter = await api('/api/admin/routers', {
     method: 'POST',
@@ -255,6 +258,12 @@ test('authenticated router snapshots update a visitor area without visitor heart
   const moved = await api('/api/admin/active-users', { cookie });
   assert.equal(moved.data[0].currentArea, 'Area 2');
   assert.equal(moved.data[0].currentIp, '192.168.3.102');
+
+  const statusDatabase = new DatabaseSync(databasePath);
+  statusDatabase.prepare("UPDATE routers SET pairing_updated_at = datetime('now', '-2 minutes')").run();
+  statusDatabase.close();
+  const offlineStatus = await api('/api/admin/collector/devices', { cookie });
+  assert.equal(offlineStatus.data.collectorOnline, false);
 
   const invalidDevice = await api('/api/collector/snapshot', {
     method: 'POST',

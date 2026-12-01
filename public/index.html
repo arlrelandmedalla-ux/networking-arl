@@ -37,7 +37,7 @@
           <img id="qr-image" alt="Your daily area QR code">
           <p id="qr-caption"></p>
           <div id="pairing-section" class="pairing-section hidden">
-            <p class="muted">Optional: pair this phone once on each router Wi-Fi. After pairing, tracking can continue even when you close this page.</p>
+            <p class="muted">To enable router tracking, pair this phone once on each router Wi-Fi. No email linking is needed.</p>
             <div id="pairing-links" class="pairing-links"></div>
             <p id="pairing-message" class="message" role="status"></p>
           </div>
@@ -95,18 +95,16 @@
               </div>
               <div class="card">
                 <div class="table-heading">
-                  <div><h3>Connected-device tracking</h3><p class="muted">Kailangan ng collector na tumatakbo sa laptop at nakakonekta sa parehong router networks. Visitors should pair their phone from the QR page once per Wi-Fi network. Email linking below is only a manual fallback.</p></div>
+                  <div><h3>Connected-device tracking</h3><p class="muted">Kailangang tumatakbo ang collector sa laptop. Para matrack, i-pair ang phone mula sa visitor QR page habang nakakonekta sa Wi-Fi ng bawat router.</p></div>
                   <button id="refresh-collector-devices" class="secondary" type="button">Refresh devices</button>
                 </div>
-                <p id="collector-message" class="message" role="status"></p>
+                <p id="collector-message" class="message collector-message" role="status"></p>
                 <div class="table-wrap">
                   <table>
-                    <thead><tr><th>Area</th><th>Device</th><th>Device IP</th><th>Connection</th><th>Last seen</th><th>Visitor email</th><th>Action</th></tr></thead>
-                    <tbody id="collector-devices"><tr><td colspan="7" class="empty">No router devices detected yet.</td></tr></tbody>
+                    <thead><tr><th>Area</th><th>Device</th><th>Device IP</th><th>Connection</th><th>Last seen</th></tr></thead>
+                    <tbody id="collector-devices"><tr><td colspan="5" class="empty">No router devices detected yet.</td></tr></tbody>
                   </table>
                 </div>
-                <h4>Linked visitor devices</h4>
-                <ul id="device-bindings" class="mapping-list"><li class="empty">No devices linked yet.</li></ul>
               </div>
               <div class="card">
                 <div class="table-heading"><div><h3>Today's live tracking</h3><p class="muted">Admin scans record time in and time out. Active visits refresh every 10 seconds.</p></div></div>

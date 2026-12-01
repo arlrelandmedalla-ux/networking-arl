@@ -11,7 +11,7 @@ let scannerStarting = false;
 let scanInProgress = false;
 
 async function api(url, options = {}) {
-  const response = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
+  const response = await fetch(url, { cache: 'no-store', headers: { 'Content-Type': 'application/json' }, ...options });
   const data = response.status === 204 ? null : await response.json();
   if (!response.ok) {
     const error = new Error(data?.error || 'Request failed.');
@@ -275,49 +275,42 @@ async function loadRouters() {
   });
 }
 async function loadCollectorDevices() {
+  const message = $('#collector-message');
   try {
     const result = await api('/api/admin/collector/devices');
     const devices = $('#collector-devices');
-    const bindings = $('#device-bindings');
-    const bindingsByDevice = new Map(result.bindings.map((binding) => [binding.deviceId, binding]));
     devices.innerHTML = '';
-    bindings.innerHTML = '';
+    message.classList.remove('collector-online');
 
     if (!result.enabled) {
-      $('#collector-message').textContent = 'Router collector is not enabled. Configure ROUTER_COLLECTOR_SECRET on the server and laptop.';
+      message.textContent = 'Router collector is not enabled. Configure ROUTER_COLLECTOR_SECRET on the server and laptop.';
+    } else if (!result.collectorOnline) {
+      const lastSeen = result.lastCollectorSeenAt
+        ? ` Last contact: ${formatTime(result.lastCollectorSeenAt)}.`
+        : '';
+      message.textContent = `Collector is offline or has not checked in recently. Start/restart it on the laptop.${lastSeen} Refresh devices only reloads saved snapshots.`;
     } else {
-      $('#collector-message').textContent = 'Collector enabled. Keep the laptop connected to both router networks and keep the collector running.';
+      message.classList.add('collector-online');
+      message.textContent = `Collector is online. Devices update automatically from router snapshots.${result.lastCollectorSeenAt ? ` Last check-in: ${formatTime(result.lastCollectorSeenAt)}.` : ''}`;
     }
 
     if (!result.devices.length) {
-      devices.innerHTML = '<tr><td colspan="7" class="empty">No router devices detected yet.</td></tr>';
+      devices.innerHTML = '<tr><td colspan="5" class="empty">No router devices detected yet.</td></tr>';
     }
     result.devices.forEach((device) => {
-      const binding = bindingsByDevice.get(device.deviceId);
       const observedAt = Date.parse(device.observedAt.replace(' ', 'T') + (device.observedAt.includes('T') ? '' : 'Z'));
       const isFresh = Number.isFinite(observedAt) && Date.now() - observedAt < 60000;
-      const isAvailable = isFresh && !binding;
       const row = document.createElement('tr');
       row.innerHTML = `<td>${escapeHtml(device.areaName)}</td>
         <td>${escapeHtml(device.deviceName)} · …${escapeHtml(device.deviceSuffix)}</td>
         <td>${escapeHtml(device.ipAddress)}</td>
         <td>${escapeHtml(device.connectionType)}</td>
-        <td>${formatTime(device.observedAt)}${isFresh ? '' : ' · stale'}</td>
-        <td><input class="device-email" type="email" maxlength="254" aria-label="Visitor email for ${escapeHtml(device.deviceName)}" value="${escapeHtml(binding?.email || '')}" placeholder="visitor@example.com" ${isAvailable ? '' : 'disabled'}></td>
-        <td><button class="link-device secondary" type="button" data-device-id="${escapeHtml(device.deviceId)}" ${isAvailable ? '' : 'disabled'}>${binding ? 'Already linked' : 'Link device'}</button></td>`;
+        <td>${formatTime(device.observedAt)}${isFresh ? '' : ' · stale'}</td>`;
       devices.append(row);
     });
-
-    if (!result.bindings.length) {
-      bindings.innerHTML = '<li class="empty">No devices linked yet.</li>';
-    }
-    result.bindings.forEach((binding) => {
-      const item = document.createElement('li');
-      item.innerHTML = `<span><strong>${escapeHtml(binding.deviceName)}</strong> · …${escapeHtml(binding.deviceSuffix)} = ${escapeHtml(binding.email)}</span><button class="unlink-device" type="button" data-device-id="${escapeHtml(binding.deviceId)}">Unlink</button>`;
-      bindings.append(item);
-    });
   } catch (error) {
-    $('#collector-message').textContent = error.message;
+    message.classList.remove('collector-online');
+    message.textContent = error.message;
   }
 }
 async function loadActiveUsers() {
@@ -383,35 +376,17 @@ $('#router-form').addEventListener('submit', async (event) => {
   event.preventDefault(); const rows = [...document.querySelectorAll('.router-row')];
   try { for (const row of rows) await api('/api/admin/routers', { method: 'POST', body: JSON.stringify({ ipAddress: row.querySelector('.router-ip').value, areaName: row.querySelector('.area-name').value }) }); $('#router-message').textContent = 'Mappings saved.'; $('#router-inputs').innerHTML = ''; addRouterRow(); saveRouterDraft(); await loadRouters(); } catch (error) { $('#router-message').textContent = error.message; }
 });
-$('#refresh-collector-devices').addEventListener('click', loadCollectorDevices);
-$('#collector-devices').addEventListener('click', async (event) => {
-  const button = event.target.closest('.link-device');
-  if (!button) return;
-  const email = button.closest('tr').querySelector('.device-email').value.trim().toLowerCase();
+$('#refresh-collector-devices').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  if (button.disabled) return;
+  const originalLabel = button.textContent;
   button.disabled = true;
+  button.textContent = 'Refreshing...';
   try {
-    await api('/api/admin/device-bindings', {
-      method: 'POST',
-      body: JSON.stringify({ deviceId: button.dataset.deviceId, email })
-    });
-    $('#collector-message').textContent = 'Device linked to the visitor email.';
     await loadCollectorDevices();
-  } catch (error) {
-    $('#collector-message').textContent = error.message;
+  } finally {
     button.disabled = false;
-  }
-});
-$('#device-bindings').addEventListener('click', async (event) => {
-  const button = event.target.closest('.unlink-device');
-  if (!button) return;
-  button.disabled = true;
-  try {
-    await api(`/api/admin/device-bindings/${encodeURIComponent(button.dataset.deviceId)}`, { method: 'DELETE' });
-    $('#collector-message').textContent = 'Device unlinked.';
-    await loadCollectorDevices();
-  } catch (error) {
-    $('#collector-message').textContent = error.message;
-    button.disabled = false;
+    button.textContent = originalLabel;
   }
 });
 const today = new Date();
