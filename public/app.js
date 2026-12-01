@@ -3,12 +3,17 @@ let visitorEmail = '';
 let visitorToken = '';
 let dailyExpiryTimer;
 let visitorHeartbeatTimer;
+let pairingLinksTimer;
 let visitorHeartbeatInFlight = false;
+let pairingLinksInFlight = false;
 let emailCheckInProgress = false;
 let qrScanner;
 let scannerStarted = false;
 let scannerStarting = false;
 let scanInProgress = false;
+const MAX_VISIBLE_COLLECTOR_DEVICES = 3;
+let showAllCollectorDevices = false;
+let knownCollectorDeviceIds = new Set();
 
 async function api(url, options = {}) {
   const response = await fetch(url, { cache: 'no-store', headers: { 'Content-Type': 'application/json' }, ...options });
@@ -149,27 +154,32 @@ function showQrResult(registration) {
   $('#register-form').classList.add('hidden');
   $('#qr-result').classList.remove('hidden');
   $('#user-message').textContent = '';
-  loadPairingLinks(registration.token);
   startDailyExpiry(registration.expiresAt);
   startVisitorHeartbeat(registration.token);
+  startPairingLinksRefresh(registration.token);
 }
 
 async function loadPairingLinks(token) {
+  if (pairingLinksInFlight) return;
+  pairingLinksInFlight = true;
   const section = $('#pairing-section');
   const linksContainer = $('#pairing-links');
   const message = $('#pairing-message');
-  section.classList.add('hidden');
-  linksContainer.replaceChildren();
-  message.textContent = '';
   try {
     const result = await api('/api/visitor/pairing-links', {
       method: 'POST',
       body: JSON.stringify({ token })
     });
-    if (!result.enabled) return;
+    if (visitorToken !== token) return;
+    linksContainer.replaceChildren();
+    message.textContent = '';
+    if (!result.enabled) {
+      section.classList.add('hidden');
+      return;
+    }
     section.classList.remove('hidden');
     if (!result.links.length) {
-      message.textContent = 'Phone pairing is not ready yet. Start the local router collector, then refresh this QR page.';
+      message.textContent = 'Phone pairing is not ready yet. Start the local router collector; this page will check again automatically.';
       return;
     }
     result.links.forEach((item) => {
@@ -182,12 +192,24 @@ async function loadPairingLinks(token) {
       linksContainer.append(link);
     });
   } catch (error) {
+    if (visitorToken !== token) return;
+    linksContainer.replaceChildren();
     section.classList.remove('hidden');
     message.textContent = `Could not load phone-pairing options: ${error.message}`;
+  } finally {
+    pairingLinksInFlight = false;
   }
 }
 
+function startPairingLinksRefresh(token) {
+  clearInterval(pairingLinksTimer);
+  loadPairingLinks(token);
+  pairingLinksTimer = setInterval(() => loadPairingLinks(token), 10000);
+}
+
 function clearQrDisplay() {
+  clearInterval(pairingLinksTimer);
+  pairingLinksTimer = undefined;
   $('#qr-image').removeAttribute('src');
   $('#download-qr').href = '#';
   $('#download-qr').removeAttribute('download');
@@ -216,6 +238,8 @@ function startDailyExpiry(expiresAt) {
 
 $('#done-button').addEventListener('click', () => {
   clearTimeout(dailyExpiryTimer);
+  stopVisitorHeartbeat();
+  visitorToken = '';
   visitorEmail = '';
   clearQrDisplay();
   $('#registration-card').classList.add('hidden');
@@ -294,11 +318,30 @@ async function loadCollectorDevices() {
       message.textContent = `Collector is online. Devices update automatically from router snapshots.${result.lastCollectorSeenAt ? ` Last check-in: ${formatTime(result.lastCollectorSeenAt)}.` : ''}`;
     }
 
-    if (!result.devices.length) {
+    const previousDeviceIds = knownCollectorDeviceIds;
+    const sortedDevices = [...result.devices].sort((a, b) => {
+      const aIsNew = !previousDeviceIds.has(a.deviceId);
+      const bIsNew = !previousDeviceIds.has(b.deviceId);
+      if (aIsNew !== bIsNew) return Number(bIsNew) - Number(aIsNew);
+      const observedDifference = timestampMilliseconds(b.observedAt) - timestampMilliseconds(a.observedAt);
+      return observedDifference || a.areaName.localeCompare(b.areaName) || a.deviceName.localeCompare(b.deviceName);
+    });
+    knownCollectorDeviceIds = new Set(sortedDevices.map((device) => device.deviceId));
+    if (sortedDevices.length <= MAX_VISIBLE_COLLECTOR_DEVICES) showAllCollectorDevices = false;
+
+    const toggleButton = $('#toggle-collector-devices');
+    toggleButton.classList.toggle('hidden', sortedDevices.length <= MAX_VISIBLE_COLLECTOR_DEVICES);
+    toggleButton.textContent = showAllCollectorDevices ? 'Show less' : 'Show more';
+    toggleButton.setAttribute('aria-expanded', String(showAllCollectorDevices));
+
+    if (!sortedDevices.length) {
       devices.innerHTML = '<tr><td colspan="5" class="empty">No router devices detected yet.</td></tr>';
     }
-    result.devices.forEach((device) => {
-      const observedAt = Date.parse(device.observedAt.replace(' ', 'T') + (device.observedAt.includes('T') ? '' : 'Z'));
+    const visibleDevices = showAllCollectorDevices
+      ? sortedDevices
+      : sortedDevices.slice(0, MAX_VISIBLE_COLLECTOR_DEVICES);
+    visibleDevices.forEach((device) => {
+      const observedAt = timestampMilliseconds(device.observedAt);
       const isFresh = Number.isFinite(observedAt) && Date.now() - observedAt < 60000;
       const row = document.createElement('tr');
       row.innerHTML = `<td>${escapeHtml(device.areaName)}</td>
@@ -318,15 +361,22 @@ async function loadActiveUsers() {
   if (!users.length) body.innerHTML = '<tr><td colspan="7" class="empty">No active visits.</td></tr>';
   users.forEach((user) => {
     const row = document.createElement('tr');
+    const isDisconnected = user.currentArea === 'Disconnected';
+    const areaCell = `${escapeHtml(user.currentArea || 'Unmapped')}${isDisconnected ? '<small class="tracking-hint">If the phone moved to another router, pair it from its visitor QR page on that Wi-Fi.</small>' : ''}`;
     const ipCell = user.currentIp
       ? escapeHtml(user.currentIp)
       : '<span title="Pair this phone from its visitor QR page">Pair phone from QR page</span>';
-    row.innerHTML = `<td>${user.id}</td><td>${escapeHtml(user.name)}</td><td>${escapeHtml(user.email || '—')}</td><td>${escapeHtml(user.currentArea || 'Unmapped')}</td><td>${ipCell}</td><td>${formatTime(user.timeIn)}</td><td>${formatTime(user.timeOut)}</td>`;
+    row.innerHTML = `<td>${user.id}</td><td>${escapeHtml(user.name)}</td><td>${escapeHtml(user.email || '—')}</td><td>${areaCell}</td><td>${ipCell}</td><td>${formatTime(user.timeIn)}</td><td>${formatTime(user.timeOut)}</td>`;
     body.append(row);
   });
   $('#last-updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
 }
 function escapeHtml(value) { const div = document.createElement('div'); div.textContent = value; return div.innerHTML; }
+function timestampMilliseconds(value) {
+  if (typeof value !== 'string' || !value) return 0;
+  const timestamp = Date.parse(value.replace(' ', 'T') + (value.includes('T') ? '' : 'Z'));
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
 function formatTime(value) {
   if (!value) return '—';
   const timestamp = new Date(`${value.replace(' ', 'T')}Z`);
@@ -358,6 +408,11 @@ $('#records-table').addEventListener('click', async (event) => {
   }
 });
 async function showDashboard() { $('#user-view').classList.add('hidden'); $('#admin-view').classList.remove('hidden'); $('#login-card').classList.add('hidden'); $('#dashboard').classList.remove('hidden'); await loadRouters(); await loadActiveUsers(); await loadCollectorDevices(); }
+
+$('#toggle-collector-devices').addEventListener('click', () => {
+  showAllCollectorDevices = !showAllCollectorDevices;
+  loadCollectorDevices();
+});
 
 $('#login-form').addEventListener('submit', async (event) => { event.preventDefault(); try { await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ email: $('#admin-email').value, password: $('#password').value }) }); $('#login-message').textContent = ''; showDashboard(); } catch (error) { $('#login-message').textContent = error.message; } });
 document.querySelectorAll('.side-nav[data-panel]').forEach((button) => button.addEventListener('click', () => {

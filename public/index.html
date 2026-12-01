@@ -37,7 +37,7 @@
           <img id="qr-image" alt="Your daily area QR code">
           <p id="qr-caption"></p>
           <div id="pairing-section" class="pairing-section hidden">
-            <p class="muted">To enable router tracking, pair this phone once on each router Wi-Fi. No email linking is needed.</p>
+            <p class="muted">To enable router tracking, pair this phone once on each router Wi-Fi. If the phone uses a different device ID on a router, pair it there too. No email linking is needed.</p>
             <div id="pairing-links" class="pairing-links"></div>
             <p id="pairing-message" class="message" role="status"></p>
           </div>
@@ -95,7 +95,7 @@
               </div>
               <div class="card">
                 <div class="table-heading">
-                  <div><h3>Connected-device tracking</h3><p class="muted">Kailangang tumatakbo ang collector sa laptop. Para matrack, i-pair ang phone mula sa visitor QR page habang nakakonekta sa Wi-Fi ng bawat router.</p></div>
+                  <div><h3>Connected-device tracking</h3><p class="muted">Kailangang tumatakbo ang collector sa laptop. Awtomatikong nagre-refresh ang list kada 10 segundo; bagong device muna. I-pair ang phone mula sa visitor QR page sa Wi-Fi ng bawat router.</p></div>
                   <button id="refresh-collector-devices" class="secondary" type="button">Refresh devices</button>
                 </div>
                 <p id="collector-message" class="message collector-message" role="status"></p>
@@ -105,6 +105,7 @@
                     <tbody id="collector-devices"><tr><td colspan="5" class="empty">No router devices detected yet.</td></tr></tbody>
                   </table>
                 </div>
+                <button id="toggle-collector-devices" class="secondary hidden" type="button" aria-controls="collector-devices" aria-expanded="false">Show more</button>
               </div>
               <div class="card">
                 <div class="table-heading"><div><h3>Today's live tracking</h3><p class="muted">Admin scans record time in and time out. Active visits refresh every 10 seconds.</p></div></div>
