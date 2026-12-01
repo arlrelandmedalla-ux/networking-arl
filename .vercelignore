@@ -1,0 +1,4 @@
+.env*
+.vercel/
+.router-collector-data/
+tracker.db*

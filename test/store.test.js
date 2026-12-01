@@ -40,6 +40,12 @@ test('SQLite store supports visitor registration, tracking, records, and admin s
   const activeUsers = await store.listActiveUsers(registration.dailyKey);
   assert.equal(activeUsers.length, 1);
   assert.equal(activeUsers[0].email, registration.email);
+  assert.equal(activeUsers[0].currentArea, 'Library');
+  database.prepare("UPDATE visits SET last_seen_at = datetime('now', '-2 minutes') WHERE daily_key = ?")
+    .run(registration.dailyKey);
+  const staleUsers = await store.listActiveUsers(registration.dailyKey);
+  assert.equal(staleUsers[0].currentArea, 'Disconnected');
+  assert.equal(staleUsers[0].currentIp, registration.ip);
   const timeOut = await store.toggleVisit(registration.token, registration.dailyKey);
   assert.equal(timeOut.action, 'time_out');
 
@@ -62,7 +68,13 @@ test('router snapshots update linked visitor areas without browser heartbeats', 
   const database = initializeSqlite(':memory:');
   t.after(() => database.close());
   const store = createSqliteStore(database);
-  const dailyKey = new Date().toISOString().slice(0, 10);
+  const dateParts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  const dailyKey = `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
   const device = {
     deviceId: 'a'.repeat(64),
     deviceSuffix: '0001',
@@ -81,7 +93,6 @@ test('router snapshots update linked visitor areas without browser heartbeats', 
   const visit = await store.toggleVisit(registration.user.qr_token, dailyKey);
   await store.saveRouterSnapshot('192.168.2.1', [device], dailyKey);
   await store.bindDeviceToVisitor(device.deviceId, 'linked@example.com');
-  await store.saveRouterSnapshot('192.168.2.1', [device], dailyKey);
 
   const active = await store.listActiveUsers(dailyKey);
   assert.equal(active.length, 1);

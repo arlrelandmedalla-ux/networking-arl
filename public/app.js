@@ -291,7 +291,10 @@ async function loadActiveUsers() {
   if (!users.length) body.innerHTML = '<tr><td colspan="7" class="empty">No active visits.</td></tr>';
   users.forEach((user) => {
     const row = document.createElement('tr');
-    row.innerHTML = `<td>${user.id}</td><td>${escapeHtml(user.name)}</td><td>${escapeHtml(user.email || '—')}</td><td>${escapeHtml(user.currentArea || 'Unmapped')}</td><td>${escapeHtml(user.currentIp || 'Unknown')}</td><td>${formatTime(user.timeIn)}</td><td>${formatTime(user.timeOut)}</td>`;
+    const ipCell = user.currentIp
+      ? escapeHtml(user.currentIp)
+      : '<span title="Link this visitor device by email in Connected-device tracking">Link device in Connected-device tracking</span>';
+    row.innerHTML = `<td>${user.id}</td><td>${escapeHtml(user.name)}</td><td>${escapeHtml(user.email || '—')}</td><td>${escapeHtml(user.currentArea || 'Unmapped')}</td><td>${ipCell}</td><td>${formatTime(user.timeIn)}</td><td>${formatTime(user.timeOut)}</td>`;
     body.append(row);
   });
   $('#last-updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;

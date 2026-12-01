@@ -328,7 +328,7 @@ function createSqliteStore(database) {
     },
     async bindDeviceToVisitor(deviceId, email) {
       const snapshot = database.prepare(`
-        SELECT devices_json, observed_at FROM router_snapshots
+        SELECT devices_json, observed_at, area_name FROM router_snapshots
         WHERE datetime(observed_at) >= datetime('now', '-60 seconds')
       `).all().find((item) => JSON.parse(item.devices_json).some((device) => device.deviceId === deviceId));
       if (!snapshot) {
@@ -348,6 +348,7 @@ function createSqliteStore(database) {
         VALUES (?, ?, ?, ?)
         ON CONFLICT(device_id) DO UPDATE SET email = excluded.email
       `).run(deviceId, email, device.deviceSuffix, device.deviceName);
+      updateBoundVisitorLocation(email, currentDayKey(), device.ipAddress, snapshot.area_name);
       return { deviceId, email, deviceSuffix: device.deviceSuffix, deviceName: device.deviceName };
     },
     async deleteDeviceBinding(deviceId) {
@@ -358,6 +359,7 @@ function createSqliteStore(database) {
       return database.prepare(`
         SELECT users.id, users.name, users.email,
           CASE
+            WHEN visits.current_ip IS NULL THEN 'Waiting for device link'
             WHEN visits.last_seen_at IS NULL OR datetime(visits.last_seen_at) < datetime('now', '-60 seconds')
             THEN 'Disconnected'
             ELSE visits.current_area
@@ -752,11 +754,15 @@ async function createFirestoreStore() {
     async bindDeviceToVisitor(deviceId, email) {
       const snapshots = await routerSnapshots.get();
       let device = null;
+      let areaName = null;
       for (const snapshot of snapshots.docs) {
         const data = snapshot.data();
         if (timestampMilliseconds(data.observed_at) < Date.now() - 60000) continue;
         device = data.devices.find((entry) => entry.deviceId === deviceId);
-        if (device) break;
+        if (device) {
+          areaName = data.area_name;
+          break;
+        }
       }
       if (!device) {
         const error = new Error('That device is not currently connected to a configured router.');
@@ -764,7 +770,7 @@ async function createFirestoreStore() {
         throw error;
       }
       const ref = deviceBindings.doc(deviceId);
-      return firestore.runTransaction(async (transaction) => {
+      const binding = await firestore.runTransaction(async (transaction) => {
         const existing = await transaction.get(ref);
         if (existing.exists && existing.data().email !== email) {
           const error = new Error('That device is already linked to another visitor.');
@@ -785,6 +791,8 @@ async function createFirestoreStore() {
           deviceName: device.deviceName
         };
       });
+      await updateBoundVisitorLocation(email, currentDayKey(), device.ipAddress, areaName);
+      return binding;
     },
     async deleteDeviceBinding(deviceId) {
       const ref = deviceBindings.doc(deviceId);
@@ -810,7 +818,9 @@ async function createFirestoreStore() {
           id: user.id,
           name: user.name,
           email: user.email,
-          currentArea: !Number.isFinite(lastSeen) || lastSeen < threshold ? 'Disconnected' : visit.current_area,
+          currentArea: !visit.current_ip
+            ? 'Waiting for device link'
+            : !Number.isFinite(lastSeen) || lastSeen < threshold ? 'Disconnected' : visit.current_area,
           currentIp: visit.current_ip,
           timeIn: visit.time_in,
           timeOut: visit.time_out

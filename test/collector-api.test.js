@@ -118,6 +118,9 @@ test('authenticated router snapshots update a visitor area without visitor heart
     body: { token: registration.data.token }
   });
   assert.equal(scan.data.action, 'time_in');
+  const awaitingDeviceLink = await api('/api/admin/active-users', { cookie });
+  assert.equal(awaitingDeviceLink.data[0].currentArea, 'Waiting for device link');
+  assert.equal(awaitingDeviceLink.data[0].currentIp, null);
 
   const device = {
     deviceId: 'b'.repeat(64),
@@ -140,11 +143,6 @@ test('authenticated router snapshots update a visitor area without visitor heart
     body: { deviceId: device.deviceId, email: 'visitor@example.com' }
   });
   assert.equal(binding.response.status, 201);
-  await api('/api/collector/snapshot', {
-    method: 'POST',
-    secret: collectorSecret,
-    body: { routerIp: '192.168.2.1', devices: [device] }
-  });
 
   const heartbeat = await api('/api/visitor/heartbeat', {
     method: 'POST',
