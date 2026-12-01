@@ -79,8 +79,17 @@ function createPairingServer({ routerIp, areaName, getSnapshot, pairDevice, allo
         return response.end();
       }
 
+      const snapshot = getSnapshot();
+      const snapshotFresh = Boolean(snapshot
+        && Number.isFinite(snapshot.observedAt)
+        && Date.now() - snapshot.observedAt <= 60000);
+      const clientIp = normalizeRemoteIpv4(request.socket.remoteAddress);
+      const matchingDevices = snapshotFresh && clientIp && Array.isArray(snapshot.devices)
+        ? snapshot.devices.filter((device) => device.ipAddress === clientIp)
+        : [];
+      const deviceDetected = matchingDevices.length === 1;
       response.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
-      return response.end(JSON.stringify({ areaName }));
+      return response.end(JSON.stringify({ areaName, snapshotFresh, deviceDetected }));
     }
 
     if (request.method !== 'GET' || requestUrl.pathname !== '/pair') {
@@ -102,7 +111,7 @@ function createPairingServer({ routerIp, areaName, getSnapshot, pairDevice, allo
       ? snapshot.devices.filter((device) => device.ipAddress === clientIp)
       : [];
     if (devices.length !== 1) {
-      return sendPage(response, 409, 'Phone not detected', 'Connect this phone to the selected Wi-Fi network, then try pairing again.');
+      return sendPage(response, 409, 'Phone not detected', 'The router has not reported this phone yet. Return to the visitor QR page and keep it open; the Pair button will appear automatically after a fresh scan detects it.');
     }
 
     try {

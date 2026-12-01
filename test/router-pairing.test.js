@@ -33,11 +33,12 @@ test('pairing server links only the device matching the request IP', async (t) =
 
 test('pairing server exposes current-area detection only to the visitor site', async (t) => {
   const allowedOrigin = 'https://tracker.example';
+  let snapshot = { observedAt: Date.now(), devices: [] };
   const server = createPairingServer({
     routerIp: '192.168.2.1',
     areaName: 'Area 1',
     allowedOrigin,
-    getSnapshot: () => null,
+    getSnapshot: () => snapshot,
     pairDevice: async () => {}
   });
   t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -59,9 +60,25 @@ test('pairing server exposes current-area detection only to the visitor site', a
   assert.equal(preflight.headers.get('access-control-allow-origin'), allowedOrigin);
   assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
 
+  const waiting = await fetch(statusUrl, { headers: { Origin: allowedOrigin } });
+  assert.equal(waiting.status, 200);
+  assert.deepEqual(await waiting.json(), {
+    areaName: 'Area 1',
+    snapshotFresh: true,
+    deviceDetected: false
+  });
+
+  snapshot = {
+    observedAt: Date.now(),
+    devices: [{ ipAddress: '127.0.0.1' }]
+  };
   const status = await fetch(statusUrl, { headers: { Origin: allowedOrigin } });
   assert.equal(status.status, 200);
-  assert.deepEqual(await status.json(), { areaName: 'Area 1' });
+  assert.deepEqual(await status.json(), {
+    areaName: 'Area 1',
+    snapshotFresh: true,
+    deviceDetected: true
+  });
 
   const unauthorized = await fetch(statusUrl, { headers: { Origin: 'https://other.example' } });
   assert.equal(unauthorized.status, 403);
@@ -106,6 +123,7 @@ test('pairing server rejects an IP that is not in the router snapshot', async (t
 
   const response = await fetch(`http://127.0.0.1:${server.address().port}/pair?token=${'a'.repeat(32)}`);
   assert.equal(response.status, 409);
+  assert.match(await response.text(), /Pair button will appear automatically after a fresh scan/);
 });
 
 test('router interface selection matches IPv4 network masks', () => {

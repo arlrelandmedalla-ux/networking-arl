@@ -304,7 +304,11 @@ async function updateCurrentPairingLink(token) {
         });
         if (!response.ok) return null;
         const status = await response.json();
-        return status.areaName === item.areaName ? item : null;
+        return status.areaName === item.areaName ? {
+          ...item,
+          snapshotFresh: status.snapshotFresh === true,
+          deviceDetected: status.deviceDetected === true
+        } : null;
       } catch {
         return null;
       } finally {
@@ -316,6 +320,12 @@ async function updateCurrentPairingLink(token) {
     linksContainer.replaceChildren();
     if (!currentLink) {
       message.textContent = 'Connect to a router Wi-Fi and allow local-network access if your browser asks. This page checks again automatically.';
+      return;
+    }
+    if (!currentLink.deviceDetected) {
+      message.textContent = currentLink.snapshotFresh
+        ? `Connected to ${currentLink.areaName}. Waiting for the router scan to detect this phone; this page checks again automatically.`
+        : `Connected to ${currentLink.areaName}, but the collector's router data is not fresh yet. This page checks again automatically.`;
       return;
     }
     message.textContent = '';
