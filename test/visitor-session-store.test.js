@@ -22,6 +22,7 @@ test('visitor session survives a page reload and is cleared by Done', () => {
   const session = {
     email: 'visitor@example.com',
     name: 'Visitor',
+    pairedDeviceIds: ['b'.repeat(64)],
     registration: {
       id: 12,
       token: 'a'.repeat(32),

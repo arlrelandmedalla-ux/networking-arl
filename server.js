@@ -362,10 +362,15 @@ app.post('/api/visitor/pairing-links', asyncRoute(async (request, response) => {
   if (user.daily_key !== currentDayKey()) {
     return response.status(410).json({ error: 'Visitor QR code expired.' });
   }
-  const routers = collectorTrackingEnabled ? await store.listRouters() : [];
+  const routers = await store.listRouters();
+  const pairedDeviceIds = collectorTrackingEnabled
+    ? await store.listDeviceBindingIdsForVisitor(user.email)
+    : [];
   response.json({
     enabled: collectorTrackingEnabled,
-    links: routers.filter((router) => router.pairingUrl
+    areas: routers.map((router) => router.areaName),
+    pairedDeviceIds,
+    links: (collectorTrackingEnabled ? routers : []).filter((router) => router.pairingUrl
       && Number.isFinite(timestampMilliseconds(router.pairingUpdatedAt))
       && Date.now() - timestampMilliseconds(router.pairingUpdatedAt) <= 60000).map((router) => ({
       areaName: router.areaName,

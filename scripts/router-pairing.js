@@ -55,27 +55,99 @@ function sendPage(response, status, title, message) {
 
 function createPairingServer({ routerIp, areaName, getSnapshot, pairDevice, allowedOrigin }) {
   const allowedOrigins = new Set(Array.isArray(allowedOrigin) ? allowedOrigin : [allowedOrigin]);
+
+  function corsHeaders(origin) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Private-Network': 'true',
+      'Cache-Control': 'no-store',
+      Vary: 'Origin'
+    };
+  }
+
+  function sendJson(response, status, value, headers) {
+    response.writeHead(status, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify(value));
+  }
+
+  async function pairCurrentDevice(token, request) {
+    if (!/^[A-Za-z0-9_-]{32}$/.test(token)) {
+      return {
+        status: 400,
+        title: 'Invalid QR code',
+        message: 'Return to the visitor page and try pairing again.',
+        body: { error: 'Invalid QR code. Return to the visitor page and try again.' }
+      };
+    }
+
+    const snapshot = getSnapshot();
+    if (!snapshot || Date.now() - snapshot.observedAt > 60000) {
+      return {
+        status: 503,
+        title: 'Router data is not fresh',
+        message: 'Keep the local collector running and try again in a few seconds.',
+        body: { error: 'Router data is not fresh. Keep the collector running and try again.' }
+      };
+    }
+
+    const clientIp = normalizeRemoteIpv4(request.socket.remoteAddress);
+    const devices = clientIp
+      ? snapshot.devices.filter((device) => device.ipAddress === clientIp)
+      : [];
+    if (devices.length !== 1) {
+      const message = 'The router has not reported this phone yet. Return to the visitor QR page and keep it open; the Pair button will appear automatically after a fresh scan detects it.';
+      return {
+        status: 409,
+        title: 'Phone not detected',
+        message,
+        body: { error: message }
+      };
+    }
+
+    try {
+      await pairDevice({ token, routerIp, deviceId: devices[0].deviceId });
+      return {
+        status: 200,
+        title: 'Phone paired',
+        message: `This phone is now linked to ${areaName}. Return to the visitor QR page; tracking will continue while the collector is running.`,
+        body: { ok: true, areaName, deviceId: devices[0].deviceId }
+      };
+    } catch (error) {
+      const status = error.status === 404 || error.status === 410
+        ? 400
+        : error.status === 409
+          ? 409
+          : 502;
+      const message = error.message || 'Return to the visitor QR page and try again.';
+      return {
+        status,
+        title: 'Could not pair this phone',
+        message,
+        body: { error: message }
+      };
+    }
+  }
+
   return http.createServer(async (request, response) => {
     const requestUrl = new URL(request.url || '/', 'http://localhost');
+    const origin = request.headers.origin;
+    const corsPath = requestUrl.pathname === '/status' || requestUrl.pathname === '/pair';
+    if (corsPath && request.method === 'OPTIONS') {
+      if (!origin || !allowedOrigins.has(origin)) {
+        return sendPage(response, 403, 'Not allowed', 'This endpoint only accepts requests from the configured visitor site.');
+      }
+      response.writeHead(204, corsHeaders(origin));
+      return response.end();
+    }
+
     if (requestUrl.pathname === '/status') {
-      const origin = request.headers.origin;
       if (!origin || !allowedOrigins.has(origin)) {
         return sendPage(response, 403, 'Not allowed', 'This endpoint only accepts checks from the configured visitor site.');
       }
-
-      const corsHeaders = {
-        'Access-Control-Allow-Origin': origin,
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
-        'Access-Control-Allow-Private-Network': 'true',
-        'Cache-Control': 'no-store',
-        Vary: 'Origin'
-      };
-      if (request.method === 'OPTIONS') {
-        response.writeHead(204, corsHeaders);
-        return response.end();
-      }
       if (request.method !== 'GET') {
-        response.writeHead(405, { ...corsHeaders, Allow: 'GET, OPTIONS' });
+        response.writeHead(405, { ...corsHeaders(origin), Allow: 'GET, OPTIONS' });
         return response.end();
       }
 
@@ -88,8 +160,20 @@ function createPairingServer({ routerIp, areaName, getSnapshot, pairDevice, allo
         ? snapshot.devices.filter((device) => device.ipAddress === clientIp)
         : [];
       const deviceDetected = matchingDevices.length === 1;
-      response.writeHead(200, { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
-      return response.end(JSON.stringify({ areaName, snapshotFresh, deviceDetected }));
+      return sendJson(response, 200, {
+        areaName,
+        snapshotFresh,
+        deviceDetected,
+        deviceId: deviceDetected ? matchingDevices[0].deviceId : null
+      }, corsHeaders(origin));
+    }
+
+    if (requestUrl.pathname === '/pair' && request.method === 'POST') {
+      if (!origin || !allowedOrigins.has(origin)) {
+        return sendPage(response, 403, 'Not allowed', 'This endpoint only accepts pairing requests from the configured visitor site.');
+      }
+      const result = await pairCurrentDevice(requestUrl.searchParams.get('token') || '', request);
+      return sendJson(response, result.status, result.body, corsHeaders(origin));
     }
 
     if (request.method !== 'GET' || requestUrl.pathname !== '/pair') {
@@ -97,30 +181,8 @@ function createPairingServer({ routerIp, areaName, getSnapshot, pairDevice, allo
     }
 
     const token = requestUrl.searchParams.get('token') || '';
-    if (!/^[A-Za-z0-9_-]{32}$/.test(token)) {
-      return sendPage(response, 400, 'Invalid QR code', 'Return to the visitor page and try pairing again.');
-    }
-
-    const snapshot = getSnapshot();
-    if (!snapshot || Date.now() - snapshot.observedAt > 60000) {
-      return sendPage(response, 503, 'Router data is not fresh', 'Keep the local collector running and try again in a few seconds.');
-    }
-
-    const clientIp = normalizeRemoteIpv4(request.socket.remoteAddress);
-    const devices = clientIp
-      ? snapshot.devices.filter((device) => device.ipAddress === clientIp)
-      : [];
-    if (devices.length !== 1) {
-      return sendPage(response, 409, 'Phone not detected', 'The router has not reported this phone yet. Return to the visitor QR page and keep it open; the Pair button will appear automatically after a fresh scan detects it.');
-    }
-
-    try {
-      await pairDevice({ token, routerIp, deviceId: devices[0].deviceId });
-      return sendPage(response, 200, 'Phone paired', `This phone is now linked to ${areaName}. Return to the visitor QR page; tracking will continue while the collector is running.`);
-    } catch (error) {
-      const status = error.status === 404 || error.status === 410 ? 400 : 502;
-      return sendPage(response, status, 'Could not pair this phone', error.message || 'Return to the visitor QR page and try again.');
-    }
+    const result = await pairCurrentDevice(token, request);
+    return sendPage(response, result.status, result.title, result.message);
   });
 }
 

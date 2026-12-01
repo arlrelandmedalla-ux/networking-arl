@@ -34,12 +34,13 @@ test('pairing server links only the device matching the request IP', async (t) =
 test('pairing server exposes current-area detection only to the visitor site', async (t) => {
   const allowedOrigin = 'https://tracker.example';
   let snapshot = { observedAt: Date.now(), devices: [] };
+  const paired = [];
   const server = createPairingServer({
     routerIp: '192.168.2.1',
     areaName: 'Area 1',
     allowedOrigin,
     getSnapshot: () => snapshot,
-    pairDevice: async () => {}
+    pairDevice: async (request) => paired.push(request)
   });
   t.after(() => new Promise((resolve) => server.close(resolve)));
   await new Promise((resolve, reject) => {
@@ -65,20 +66,51 @@ test('pairing server exposes current-area detection only to the visitor site', a
   assert.deepEqual(await waiting.json(), {
     areaName: 'Area 1',
     snapshotFresh: true,
-    deviceDetected: false
+    deviceDetected: false,
+    deviceId: null
   });
 
   snapshot = {
     observedAt: Date.now(),
-    devices: [{ ipAddress: '127.0.0.1' }]
+    devices: [{ deviceId: 'b'.repeat(64), ipAddress: '127.0.0.1' }]
   };
   const status = await fetch(statusUrl, { headers: { Origin: allowedOrigin } });
   assert.equal(status.status, 200);
   assert.deepEqual(await status.json(), {
     areaName: 'Area 1',
     snapshotFresh: true,
-    deviceDetected: true
+    deviceDetected: true,
+    deviceId: 'b'.repeat(64)
   });
+
+  const token = 'a'.repeat(32);
+  const pairUrl = `${statusUrl.replace('/status', '/pair')}?token=${token}`;
+  const pairPreflight = await fetch(pairUrl, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: allowedOrigin,
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Private-Network': 'true'
+    }
+  });
+  assert.equal(pairPreflight.status, 204);
+  assert.match(pairPreflight.headers.get('access-control-allow-methods'), /POST/);
+
+  const pairResponse = await fetch(pairUrl, {
+    method: 'POST',
+    headers: { Origin: allowedOrigin }
+  });
+  assert.equal(pairResponse.status, 200);
+  assert.deepEqual(await pairResponse.json(), {
+    ok: true,
+    areaName: 'Area 1',
+    deviceId: 'b'.repeat(64)
+  });
+  assert.deepEqual(paired, [{
+    token,
+    routerIp: '192.168.2.1',
+    deviceId: 'b'.repeat(64)
+  }]);
 
   const unauthorized = await fetch(statusUrl, { headers: { Origin: 'https://other.example' } });
   assert.equal(unauthorized.status, 403);

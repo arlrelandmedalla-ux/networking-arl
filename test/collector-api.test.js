@@ -136,6 +136,8 @@ test('authenticated router snapshots update a visitor area without visitor heart
     body: { token: registration.data.token }
   });
   assert.equal(pairingLinks.response.status, 200);
+  assert.deepEqual(pairingLinks.data.areas, ['Area 1']);
+  assert.deepEqual(pairingLinks.data.pairedDeviceIds, []);
   assert.deepEqual(pairingLinks.data.links, [{
     areaName: 'Area 1',
     pairingUrl: 'http://192.168.2.100:3180'
@@ -177,6 +179,11 @@ test('authenticated router snapshots update a visitor area without visitor heart
   });
   assert.equal(pairing.response.status, 200);
   assert.equal(pairing.data.ok, true);
+  const pairedLinkState = await api('/api/visitor/pairing-links', {
+    method: 'POST',
+    body: { token: registration.data.token }
+  });
+  assert.deepEqual(pairedLinkState.data.pairedDeviceIds, [device.deviceId]);
 
   const heartbeat = await api('/api/visitor/heartbeat', {
     method: 'POST',
@@ -218,6 +225,8 @@ test('authenticated router snapshots update a visitor area without visitor heart
     body: { token: registration.data.token }
   });
   assert.equal(secondPairingLinks.data.links.length, 2);
+  assert.deepEqual(secondPairingLinks.data.areas, ['Area 1', 'Area 2']);
+  assert.deepEqual(secondPairingLinks.data.pairedDeviceIds, [device.deviceId]);
 
   const movedDeviceSnapshot = await api('/api/collector/snapshot', {
     method: 'POST',
@@ -255,6 +264,11 @@ test('authenticated router snapshots update a visitor area without visitor heart
     }
   });
   assert.equal(secondPairing.response.status, 200);
+  const bothDevicesPaired = await api('/api/visitor/pairing-links', {
+    method: 'POST',
+    body: { token: registration.data.token }
+  });
+  assert.deepEqual(bothDevicesPaired.data.pairedDeviceIds.sort(), [device.deviceId, secondDevice.deviceId].sort());
   const moved = await api('/api/admin/active-users', { cookie });
   assert.equal(moved.data[0].currentArea, 'Area 2');
   assert.equal(moved.data[0].currentIp, '192.168.3.102');

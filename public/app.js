@@ -2,6 +2,8 @@ const $ = (selector) => document.querySelector(selector);
 const visitorSessionStore = window.VisitorSessionStore.createVisitorSessionStore();
 let visitorEmail = '';
 let visitorToken = '';
+let visitorRegistration = null;
+let pairedDeviceIds = new Set();
 let dailyExpiryTimer;
 let visitorHeartbeatTimer;
 let pairingLinksTimer;
@@ -9,7 +11,10 @@ let pairingDetectionTimer;
 let visitorHeartbeatInFlight = false;
 let pairingLinksInFlight = false;
 let pairingDetectionInFlight = false;
+let pairingActionInFlight = false;
+let pairingActionVersion = 0;
 let pairingLinks = [];
+let configuredRouterNames = [];
 let emailCheckInProgress = false;
 let qrScanner;
 let scannerStarted = false;
@@ -30,10 +35,11 @@ async function api(url, options = {}) {
   return data;
 }
 
-function saveVisitorSession(registration = null, name = $('#name').value) {
+function saveVisitorSession(registration = visitorRegistration, name = $('#name').value) {
   const session = {
     email: visitorEmail,
     name,
+    pairedDeviceIds: [...pairedDeviceIds],
     registration: registration ? {
       id: registration.id,
       token: registration.token,
@@ -49,6 +55,8 @@ function saveVisitorSession(registration = null, name = $('#name').value) {
 }
 
 function clearVisitorSession() {
+  pairedDeviceIds = new Set();
+  visitorRegistration = null;
   try {
     visitorSessionStore.clear();
     return '';
@@ -69,9 +77,14 @@ function restoreVisitorSession() {
   }
 
   const registration = savedSession?.registration;
+  const savedPairingIds = savedSession?.pairedDeviceIds;
   const validSession = savedSession
     && typeof savedSession.email === 'string'
     && typeof savedSession.name === 'string'
+    && (savedPairingIds === undefined || (
+      Array.isArray(savedPairingIds)
+      && savedPairingIds.every((deviceId) => typeof deviceId === 'string' && /^[a-f0-9]{64}$/.test(deviceId))
+    ))
     && (registration === null || (
       registration
       && (typeof registration.id === 'string' || typeof registration.id === 'number')
@@ -87,6 +100,8 @@ function restoreVisitorSession() {
   }
 
   visitorEmail = savedSession.email;
+  pairedDeviceIds = new Set(savedPairingIds || []);
+  visitorRegistration = registration;
   $('#email').value = visitorEmail;
   $('#welcome-card').classList.add('hidden');
   $('#registration-card').classList.remove('hidden');
@@ -232,6 +247,11 @@ $('#name').addEventListener('input', () => {
 });
 
 function showQrResult(registration) {
+  visitorRegistration = {
+    id: registration.id,
+    token: registration.token,
+    expiresAt: registration.expiresAt
+  };
   $('#name').value = registration.name;
   const qrUrl = `/api/qr/${encodeURIComponent(registration.token)}.png`;
   const qrImage = registration.qrImageData || qrUrl;
@@ -252,6 +272,7 @@ function showQrResult(registration) {
 async function loadPairingLinks(token) {
   if (pairingLinksInFlight) return;
   pairingLinksInFlight = true;
+  const actionVersion = pairingActionVersion;
   const section = $('#pairing-section');
   const linksContainer = $('#pairing-links');
   const message = $('#pairing-message');
@@ -265,14 +286,26 @@ async function loadPairingLinks(token) {
     message.textContent = '';
     if (!result.enabled) {
       pairingLinks = [];
+      configuredRouterNames = [];
       section.classList.add('hidden');
       return;
     }
     section.classList.remove('hidden');
     pairingLinks = result.links;
+    configuredRouterNames = Array.isArray(result.areas)
+      ? result.areas.filter((areaName) => typeof areaName === 'string')
+      : [];
+    if (Array.isArray(result.pairedDeviceIds)
+      && actionVersion === pairingActionVersion
+      && !pairingActionInFlight) {
+      pairedDeviceIds = new Set(result.pairedDeviceIds.filter((deviceId) => (
+        typeof deviceId === 'string' && /^[a-f0-9]{64}$/.test(deviceId)
+      )));
+      saveVisitorSession();
+    }
     if (!pairingLinks.length) {
       linksContainer.replaceChildren();
-      message.textContent = 'Phone pairing is not ready yet. Start the local router collector; this page will check again automatically.';
+      message.textContent = `Phone pairing is not ready yet. Start the local router collector. ${routerConnectionMessage()}`;
       return;
     }
     await updateCurrentPairingLink(token);
@@ -287,8 +320,15 @@ async function loadPairingLinks(token) {
   }
 }
 
+function routerConnectionMessage() {
+  const routerNames = configuredRouterNames.length
+    ? `${configuredRouterNames.slice(0, -1).join(', ')}${configuredRouterNames.length > 1 ? ' or ' : ''}${configuredRouterNames[configuredRouterNames.length - 1]} Wi-Fi`
+    : 'a Wi-Fi configured by the admin';
+  return `Connect this phone to ${routerNames}, then return to this page. The matching Pair button appears after the router detects it.`;
+}
+
 async function updateCurrentPairingLink(token) {
-  if (pairingDetectionInFlight || visitorToken !== token || !pairingLinks.length) return;
+  if (pairingDetectionInFlight || pairingActionInFlight || visitorToken !== token || !pairingLinks.length) return;
   pairingDetectionInFlight = true;
   const linksContainer = $('#pairing-links');
   const message = $('#pairing-message');
@@ -307,7 +347,10 @@ async function updateCurrentPairingLink(token) {
         return status.areaName === item.areaName ? {
           ...item,
           snapshotFresh: status.snapshotFresh === true,
-          deviceDetected: status.deviceDetected === true
+          deviceDetected: status.deviceDetected === true,
+          deviceId: typeof status.deviceId === 'string' && /^[a-f0-9]{64}$/.test(status.deviceId)
+            ? status.deviceId
+            : null
         } : null;
       } catch {
         return null;
@@ -319,25 +362,69 @@ async function updateCurrentPairingLink(token) {
     const currentLink = checks.find(Boolean);
     linksContainer.replaceChildren();
     if (!currentLink) {
-      message.textContent = 'Connect to a router Wi-Fi and allow local-network access if your browser asks. This page checks again automatically.';
+      message.textContent = `${routerConnectionMessage()} Allow local-network access if your browser asks.`;
       return;
     }
-    if (!currentLink.deviceDetected) {
+    if (!currentLink.deviceDetected || !currentLink.deviceId) {
       message.textContent = currentLink.snapshotFresh
         ? `Connected to ${currentLink.areaName}. Waiting for the router scan to detect this phone; this page checks again automatically.`
         : `Connected to ${currentLink.areaName}, but the collector's router data is not fresh yet. This page checks again automatically.`;
       return;
     }
+    if (pairedDeviceIds.has(currentLink.deviceId)) {
+      message.textContent = `Already paired on ${currentLink.areaName}. Connect to another router to pair there.`;
+      return;
+    }
     message.textContent = '';
-    const link = document.createElement('a');
-    link.className = 'secondary pairing-link';
-    link.href = `${currentLink.pairingUrl}/pair?token=${encodeURIComponent(token)}`;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.textContent = `Pair on ${currentLink.areaName}`;
-    linksContainer.append(link);
+    const button = document.createElement('button');
+    button.className = 'secondary pairing-link';
+    button.type = 'button';
+    button.textContent = `Pair on ${currentLink.areaName}`;
+    button.addEventListener('click', () => pairCurrentDevice(token, currentLink));
+    linksContainer.append(button);
   } finally {
     pairingDetectionInFlight = false;
+  }
+}
+
+async function pairCurrentDevice(token, currentLink) {
+  if (pairingActionInFlight || visitorToken !== token) return;
+  pairingActionInFlight = true;
+  const linksContainer = $('#pairing-links');
+  const message = $('#pairing-message');
+  linksContainer.replaceChildren();
+  message.textContent = `Pairing this phone on ${currentLink.areaName}...`;
+  let pairedSuccessfully = false;
+  try {
+    const response = await fetch(`${currentLink.pairingUrl}/pair?token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'omit'
+    });
+    let result;
+    try {
+      result = await response.json();
+    } catch (error) {
+      throw new Error(`Could not read the pairing response: ${error.message}`);
+    }
+    if (!result || typeof result !== 'object') throw new Error('The pairing server returned an invalid response.');
+    if (!response.ok) throw new Error(result.error || `Pairing failed with status ${response.status}.`);
+    if (visitorToken !== token) return;
+    if (result.areaName !== currentLink.areaName || result.deviceId !== currentLink.deviceId) {
+      throw new Error('The router device changed during pairing. Keep this page open while it detects the phone again.');
+    }
+    pairedDeviceIds.add(result.deviceId);
+    pairingActionVersion += 1;
+    const sessionError = saveVisitorSession(visitorRegistration, $('#name').value);
+    message.textContent = `Paired on ${currentLink.areaName}. This button will stay hidden on this router.${sessionError ? ` ${sessionError}` : ''}`;
+    pairedSuccessfully = true;
+  } catch (error) {
+    if (visitorToken === token) {
+      message.textContent = `Could not pair on ${currentLink.areaName}: ${error.message}`;
+    }
+  } finally {
+    pairingActionInFlight = false;
+    if (pairedSuccessfully && visitorToken === token) updateCurrentPairingLink(token);
   }
 }
 

@@ -341,6 +341,11 @@ function createSqliteStore(database) {
         FROM device_bindings ORDER BY email, device_name
       `).all();
     },
+    async listDeviceBindingIdsForVisitor(email) {
+      return database.prepare('SELECT device_id AS deviceId FROM device_bindings WHERE email = ?')
+        .all(email)
+        .map((binding) => binding.deviceId);
+    },
     async bindDeviceToVisitor(deviceId, email, routerIp) {
       const snapshots = database.prepare(`
         SELECT devices_json, observed_at, area_name FROM router_snapshots
@@ -777,6 +782,10 @@ async function createFirestoreStore() {
         deviceName: document.data().device_name,
         createdAt: document.data().created_at
       }));
+    },
+    async listDeviceBindingIdsForVisitor(email) {
+      const snapshot = await deviceBindings.where('email', '==', email).get();
+      return snapshot.docs.map((document) => document.id);
     },
     async bindDeviceToVisitor(deviceId, email, routerIp) {
       const snapshots = routerIp
