@@ -4,6 +4,7 @@ let visitorToken = '';
 let dailyExpiryTimer;
 let visitorHeartbeatTimer;
 let visitorHeartbeatInFlight = false;
+let emailCheckInProgress = false;
 let qrScanner;
 let scannerStarted = false;
 let scannerStarting = false;
@@ -56,12 +57,32 @@ function startVisitorHeartbeat(token) {
 
 $('#email-form').addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (emailCheckInProgress) return;
+
+  emailCheckInProgress = true;
+  const form = event.currentTarget;
+  const continueButton = form.querySelector('button[type="submit"]');
+  const continueLabel = continueButton.textContent;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  const loadingMessageTimer = setTimeout(() => {
+    $('#email-message').textContent = 'Still checking your email. Please keep this page open.';
+  }, 4000);
+  continueButton.disabled = true;
+  continueButton.textContent = 'Checking...';
+  form.setAttribute('aria-busy', 'true');
+  $('#email-message').textContent = 'Checking your email...';
+
   clearTimeout(dailyExpiryTimer);
   stopVisitorHeartbeat();
   visitorToken = '';
   const email = $('#email').value.trim().toLowerCase();
   try {
-    const result = await api('/api/access', { method: 'POST', body: JSON.stringify({ email }) });
+    const result = await api('/api/access', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+      signal: controller.signal
+    });
     visitorEmail = email;
     $('#email-message').textContent = '';
     if (result.requiresPassword) {
@@ -82,7 +103,20 @@ $('#email-form').addEventListener('submit', async (event) => {
       }
     }
   } catch (error) {
-    $('#email-message').textContent = error.message;
+    if (error.name === 'AbortError') {
+      $('#email-message').textContent = 'This is taking too long. Check your connection and tap Continue to try again.';
+    } else if (error instanceof TypeError) {
+      $('#email-message').textContent = 'Could not connect to the server. Check your connection and tap Continue to try again.';
+    } else {
+      $('#email-message').textContent = error.message;
+    }
+  } finally {
+    clearTimeout(timeout);
+    clearTimeout(loadingMessageTimer);
+    emailCheckInProgress = false;
+    continueButton.disabled = false;
+    continueButton.textContent = continueLabel;
+    form.removeAttribute('aria-busy');
   }
 });
 
@@ -254,10 +288,10 @@ async function loadCollectorDevices() {
 }
 async function loadActiveUsers() {
   const users = await api('/api/admin/active-users'); const body = $('#active-users'); body.innerHTML = '';
-  if (!users.length) body.innerHTML = '<tr><td colspan="6" class="empty">No active visits.</td></tr>';
+  if (!users.length) body.innerHTML = '<tr><td colspan="7" class="empty">No active visits.</td></tr>';
   users.forEach((user) => {
     const row = document.createElement('tr');
-    row.innerHTML = `<td>${user.id}</td><td>${escapeHtml(user.name)}</td><td>${escapeHtml(user.currentArea || 'Unmapped')}</td><td>${escapeHtml(user.currentIp || 'Unknown')}</td><td>${formatTime(user.timeIn)}</td><td>${formatTime(user.timeOut)}</td>`;
+    row.innerHTML = `<td>${user.id}</td><td>${escapeHtml(user.name)}</td><td>${escapeHtml(user.email || '—')}</td><td>${escapeHtml(user.currentArea || 'Unmapped')}</td><td>${escapeHtml(user.currentIp || 'Unknown')}</td><td>${formatTime(user.timeIn)}</td><td>${formatTime(user.timeOut)}</td>`;
     body.append(row);
   });
   $('#last-updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;

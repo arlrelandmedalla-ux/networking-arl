@@ -356,7 +356,7 @@ function createSqliteStore(database) {
     },
     async listActiveUsers(dailyKey) {
       return database.prepare(`
-        SELECT users.id, users.name,
+        SELECT users.id, users.name, users.email,
           CASE
             WHEN visits.last_seen_at IS NULL OR datetime(visits.last_seen_at) < datetime('now', '-60 seconds')
             THEN 'Disconnected'
@@ -809,6 +809,7 @@ async function createFirestoreStore() {
         return {
           id: user.id,
           name: user.name,
+          email: user.email,
           currentArea: !Number.isFinite(lastSeen) || lastSeen < threshold ? 'Disconnected' : visit.current_area,
           currentIp: visit.current_ip,
           timeIn: visit.time_in,

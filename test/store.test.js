@@ -37,7 +37,9 @@ test('SQLite store supports visitor registration, tracking, records, and admin s
 
   const timeIn = await store.toggleVisit(registration.token, registration.dailyKey);
   assert.equal(timeIn.action, 'time_in');
-  assert.equal((await store.listActiveUsers(registration.dailyKey)).length, 1);
+  const activeUsers = await store.listActiveUsers(registration.dailyKey);
+  assert.equal(activeUsers.length, 1);
+  assert.equal(activeUsers[0].email, registration.email);
   const timeOut = await store.toggleVisit(registration.token, registration.dailyKey);
   assert.equal(timeOut.action, 'time_out');
 

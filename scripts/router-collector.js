@@ -72,9 +72,14 @@ function parseConnectedRows(rows, leases, deviceIdSecret) {
 }
 
 async function visibleText(page, text) {
-  const matches = page.getByText(text, { exact: true });
-  for (let index = 0; index < await matches.count(); index += 1) {
-    const match = matches.nth(index);
+  const matches = await page.locator('li, a, button, [role="button"], [role="menuitem"], div, span')
+    .evaluateAll((elements, expected) => elements
+      .map((element, index) => ({ element, index, text: element.innerText?.trim() || '' }))
+      .filter(({ element, text }) => element.getClientRects().length > 0
+        && text.split(/\s+/).join(' ') === expected)
+      .map(({ index }) => index), text);
+  for (const index of matches) {
+    const match = page.locator('li, a, button, [role="button"], [role="menuitem"], div, span').nth(index);
     if (await match.isVisible()) return match;
   }
   throw new Error(`Router menu item "${text}" was not found or visible.`);
@@ -88,10 +93,10 @@ async function clickMenuPath(page, labels) {
 }
 
 async function waitForManualLogin(page, routerIp) {
-  const passwordInput = page.locator('#lgPwd');
+  const passwordInput = page.locator('#lgPwd, input[type="password"], input[name*="pwd" i], input[name*="pass" i]');
   const passwordInputCount = await passwordInput.count();
   if (!passwordInputCount) return;
-  if (!await passwordInput.isVisible()) return;
+  if (!await passwordInput.first().isVisible()) return;
   console.log(`Sign in to router ${routerIp} in the opened Chrome window. The collector will not read or save the password.`);
   await page.waitForFunction(() => {
     const input = document.querySelector('#lgPwd');
@@ -100,23 +105,36 @@ async function waitForManualLogin(page, routerIp) {
 }
 
 async function readTableRows(page) {
-  return page.locator('tr, [role="row"]').evaluateAll((rows) => rows
+  return page.locator('tr, [role="row"], li').evaluateAll((rows) => rows
     .filter((row) => row.getClientRects().length > 0)
-    .map((row) => Array.from(row.querySelectorAll('th, td, [role="cell"]'))
-      .map((cell) => cell.innerText.trim())
-      .filter(Boolean))
+    .map((row) => {
+      const cells = Array.from(row.querySelectorAll('th, td, [role="cell"]'))
+        .map((cell) => cell.innerText.trim())
+        .filter(Boolean);
+      if (cells.length) return cells;
+      if (row.matches('li')) {
+        const text = row.innerText.trim();
+        return text ? text.split(/\n+/).map((line) => line.trim()).filter(Boolean) : [];
+      }
+      return [];
+    })
     .filter((cells) => cells.length > 0));
 }
 
 async function collectRouterDevices(page, routerIp) {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await waitForManualLogin(page, routerIp);
+  await page.waitForTimeout(1500);
 
-  await clickMenuPath(page, ['Basic', 'Connected Devices']);
+  await clickMenuPath(page, ['Basic']);
+  const connectedDevicesCard = page.getByText('Connected Devices', { exact: false }).filter({ hasText: 'Connected Devices' }).first();
+  if (await connectedDevicesCard.count()) {
+    await connectedDevicesCard.click({ timeout: 10000 }).catch(() => {});
+  }
   const activeRows = await readTableRows(page);
   const activeText = await page.locator('body').innerText();
   const activeRowsWithIp = activeRows.filter((cells) => ipv4Pattern.test(cells.join(' ')));
-  const connectedCount = activeText.match(/Connected Devices\s*\(?\s*(\d+)\s*\)?/i);
+  const connectedCount = activeText.match(/Connected Devices\s*(?:[:(]|\s)\s*(\d+)/i);
   if (!activeRowsWithIp.length && (!connectedCount || Number(connectedCount[1]) !== 0)) {
     throw new Error(`Could not read the connected-device table on router ${routerIp}; no empty-device count was shown.`);
   }
@@ -161,7 +179,6 @@ async function main() {
   if (!Number.isSafeInteger(interval) || interval < 5000) throw new Error('COLLECTOR_INTERVAL_MS must be an integer of at least 5000.');
 
   const baseUrl = new URL(appUrl).toString().replace(/\/+$/, '');
-  const browser = await chromium.launch({ channel: 'chrome', headless: false });
   const contexts = new Map();
   let stopping = false;
   process.once('SIGINT', () => { stopping = true; });
@@ -185,10 +202,15 @@ async function main() {
         try {
           let context = contexts.get(router.ipAddress);
           if (!context) {
-            context = await browser.newContext();
+            const profileDir = path.join(__dirname, '..', '.router-collector-data', router.ipAddress.replace(/[^0-9.]/g, '-'));
+            fs.mkdirSync(profileDir, { recursive: true });
+            context = await chromium.launchPersistentContext(profileDir, {
+              channel: 'chrome',
+              headless: false
+            });
             contexts.set(router.ipAddress, context);
-            const page = await context.newPage();
-            await page.goto(routerUrl(router.ipAddress), { waitUntil: 'domcontentloaded', timeout: 15000 });
+            const page = context.pages()[0] || await context.newPage();
+            await page.goto(routerUrl(router.ipAddress), { waitUntil: 'domcontentloaded', timeout: 45000 });
             await waitForManualLogin(page, router.ipAddress);
           }
           const page = context.pages()[0];
@@ -206,7 +228,6 @@ async function main() {
     }
   } finally {
     await Promise.all([...contexts.values()].map((context) => context.close()));
-    await browser.close();
   }
 }
 
