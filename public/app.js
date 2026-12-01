@@ -23,6 +23,7 @@ let scanInProgress = false;
 const MAX_VISIBLE_COLLECTOR_DEVICES = 3;
 let showAllCollectorDevices = false;
 let knownCollectorDeviceIds = new Set();
+let configuredRouters = [];
 
 async function api(url, options = {}) {
   const response = await fetch(url, { cache: 'no-store', headers: { 'Content-Type': 'application/json' }, ...options });
@@ -527,7 +528,9 @@ $('#router-inputs').addEventListener('click', (event) => {
 });
 
 async function loadRouters() {
-  const routers = await api('/api/admin/routers'); $('#router-list').innerHTML = '';
+  const routers = await api('/api/admin/routers');
+  configuredRouters = routers;
+  $('#router-list').innerHTML = '';
   routers.forEach((router) => {
     const item = document.createElement('li'); item.innerHTML = `<span><strong>${router.ipAddress}</strong> = ${router.areaName}</span><button data-id="${router.id}">Remove</button>`;
     item.querySelector('button').addEventListener('click', async () => { await api(`/api/admin/routers/${router.id}`, { method: 'DELETE' }); loadRouters(); }); $('#router-list').append(item);
@@ -547,10 +550,10 @@ async function loadCollectorDevices() {
       const lastSeen = result.lastCollectorSeenAt
         ? ` Last contact: ${formatTime(result.lastCollectorSeenAt)}.`
         : '';
-      message.textContent = `Collector is offline or has not checked in recently. Start/restart it on the laptop.${lastSeen} Refresh devices only reloads saved snapshots.`;
+      message.textContent = `Collector is offline or has not checked in recently. Start/restart it on the laptop.${lastSeen} Refresh devices opens the configured router pages and reloads saved snapshots; live scans need the collector running.`;
     } else {
       message.classList.add('collector-online');
-      message.textContent = `Collector is online. Devices update automatically from router snapshots.${result.lastCollectorSeenAt ? ` Last check-in: ${formatTime(result.lastCollectorSeenAt)}.` : ''}`;
+      message.textContent = `Collector is online. Devices update automatically from router snapshots.${result.lastCollectorSeenAt ? ` Last check-in: ${formatTime(result.lastCollectorSeenAt)}.` : ''} Refresh devices also opens the configured router pages.`;
     }
 
     const previousDeviceIds = knownCollectorDeviceIds;
@@ -686,8 +689,26 @@ $('#refresh-collector-devices').addEventListener('click', async (event) => {
   const originalLabel = button.textContent;
   button.disabled = true;
   button.textContent = 'Refreshing...';
+  const unavailableRouterPages = [];
   try {
+    for (const router of configuredRouters) {
+      try {
+        const routerPage = window.open('about:blank', '_blank');
+        if (!routerPage) {
+          unavailableRouterPages.push(router.ipAddress);
+          continue;
+        }
+        routerPage.opener = null;
+        routerPage.location.replace(`http://${router.ipAddress}/`);
+      } catch (error) {
+        unavailableRouterPages.push(`${router.ipAddress} (${error.message})`);
+      }
+    }
     await loadCollectorDevices();
+    if (unavailableRouterPages.length) {
+      const message = $('#collector-message');
+      message.textContent += ` Could not open these router pages: ${unavailableRouterPages.join(', ')}. Allow pop-ups for this site and try again.`;
+    }
   } finally {
     button.disabled = false;
     button.textContent = originalLabel;
