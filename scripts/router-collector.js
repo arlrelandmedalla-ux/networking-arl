@@ -28,6 +28,13 @@ function validIpv4(value) {
   return parts.length === 4 && parts.every((part) => /^\d+$/.test(part) && Number(part) <= 255);
 }
 
+function isTransientRequestError(error) {
+  if (error instanceof TypeError && error.message === 'fetch failed') return true;
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError') return true;
+  return Number.isInteger(error?.status)
+    && (error.status === 429 || (error.status >= 500 && error.status < 600));
+}
+
 function parseDhcpRows(rows) {
   const leases = new Map();
   rows.forEach((cells) => {
@@ -199,7 +206,15 @@ async function main() {
   try {
     console.log('Router collector is running. Keep this terminal and the Chrome window open.');
     while (!stopping) {
-      const { routers } = await requestJson(baseUrl, secret, '/api/collector/config');
+      let routers;
+      try {
+        ({ routers } = await requestJson(baseUrl, secret, '/api/collector/config'));
+      } catch (error) {
+        if (!isTransientRequestError(error)) throw error;
+        console.error(`Could not reach the app server: ${error.message}; retrying in ${interval}ms.`);
+        await new Promise((resolve) => setTimeout(resolve, interval));
+        continue;
+      }
       if (!routers.length) throw new Error('No router LAN IPs are configured in the admin dashboard.');
 
       const configuredIps = new Set(routers.map((router) => router.ipAddress));
@@ -258,10 +273,17 @@ async function main() {
           pairingUrl: `http://${localInterface.address}:${pairingPort}`
         });
       }
-      await requestJson(baseUrl, secret, '/api/collector/pairing-urls', {
-        method: 'POST',
-        body: { routers: pairingEndpoints }
-      });
+      try {
+        await requestJson(baseUrl, secret, '/api/collector/pairing-urls', {
+          method: 'POST',
+          body: { routers: pairingEndpoints }
+        });
+      } catch (error) {
+        if (!isTransientRequestError(error)) throw error;
+        console.error(`Could not publish phone-pairing URLs: ${error.message}; retrying in ${interval}ms.`);
+        await new Promise((resolve) => setTimeout(resolve, interval));
+        continue;
+      }
 
       for (const router of routers) {
         try {
@@ -318,6 +340,7 @@ if (require.main === module) {
 
 module.exports = {
   normalizeMac,
+  isTransientRequestError,
   parseConnectedRows,
   parseDhcpRows,
   validIpv4

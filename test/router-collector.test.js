@@ -1,6 +1,18 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { parseConnectedRows, parseDhcpRows, validIpv4 } = require('../scripts/router-collector');
+const {
+  isTransientRequestError,
+  parseConnectedRows,
+  parseDhcpRows,
+  validIpv4
+} = require('../scripts/router-collector');
+
+test('collector retries transient API failures but not configuration or authentication errors', () => {
+  assert.equal(isTransientRequestError(new TypeError('fetch failed')), true);
+  assert.equal(isTransientRequestError(Object.assign(new Error('Unavailable'), { status: 503 })), true);
+  assert.equal(isTransientRequestError(Object.assign(new Error('Unauthorized'), { status: 401 })), false);
+  assert.equal(isTransientRequestError(new TypeError('Invalid URL')), false);
+});
 
 test('collector joins live router devices to DHCP MACs without exposing raw MAC addresses', () => {
   const leases = parseDhcpRows([
