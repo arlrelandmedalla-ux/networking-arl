@@ -186,7 +186,7 @@ async function main() {
   loadLocalConfig();
   const appUrl = String(process.env.COLLECTOR_APP_URL || '').trim();
   const secret = String(process.env.COLLECTOR_SECRET || '');
-  const interval = Number(process.env.COLLECTOR_INTERVAL_MS || 15000);
+  const interval = Number(process.env.COLLECTOR_INTERVAL_MS || 10000);
   const pairingPort = Number(process.env.COLLECTOR_PAIRING_PORT || 3180);
   if (!appUrl || !/^https?:\/\//i.test(appUrl)) throw new Error('Set COLLECTOR_APP_URL to the deployed app URL.');
   if (Buffer.byteLength(secret) < 32) throw new Error('Set COLLECTOR_SECRET to the same random secret as ROUTER_COLLECTOR_SECRET (32 bytes minimum).');

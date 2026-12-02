@@ -19,6 +19,8 @@ let emailCheckInProgress = false;
 let qrScanner;
 let scannerStarted = false;
 let scannerStarting = false;
+let scannerStopping = false;
+let scannerShouldRun = false;
 let scanInProgress = false;
 const MAX_VISIBLE_COLLECTOR_DEVICES = 3;
 let showAllCollectorDevices = false;
@@ -26,6 +28,9 @@ let knownCollectorDeviceIds = new Set();
 
 async function api(url, options = {}) {
   const response = await fetch(url, { cache: 'no-store', headers: { 'Content-Type': 'application/json' }, ...options });
+  if (response.status !== 204 && !response.headers.get('content-type')?.includes('application/json')) {
+    throw new Error('The server returned a web page instead of an API response. Refresh the page and try again.');
+  }
   const data = response.status === 204 ? null : await response.json();
   if (!response.ok) {
     const error = new Error(data?.error || 'Request failed.');
@@ -324,7 +329,7 @@ function routerConnectionMessage() {
   const routerNames = configuredRouterNames.length
     ? `${configuredRouterNames.slice(0, -1).join(', ')}${configuredRouterNames.length > 1 ? ' or ' : ''}${configuredRouterNames[configuredRouterNames.length - 1]} Wi-Fi`
     : 'a Wi-Fi configured by the admin';
-  return `Connect this phone to ${routerNames}, then return to this page. The matching Pair button appears after the router detects it.`;
+  return `Connect this phone to ${routerNames}, then return to this page. The pairing option appears after the router detects it.`;
 }
 
 async function updateCurrentPairingLink(token) {
@@ -359,27 +364,34 @@ async function updateCurrentPairingLink(token) {
       }
     }));
     if (visitorToken !== token) return;
-    const currentLink = checks.find(Boolean);
+    const action = window.VisitorPairing.getPairingAction(checks, pairedDeviceIds);
+    const currentLink = action.link
+      || checks.find((item) => item?.snapshotFresh)
+      || checks.find(Boolean);
     linksContainer.replaceChildren();
     if (!currentLink) {
       message.textContent = `${routerConnectionMessage()} Allow local-network access if your browser asks.`;
       return;
     }
-    if (!currentLink.deviceDetected || !currentLink.deviceId) {
+    if (action.type === 'waiting' || !currentLink.deviceDetected || !currentLink.deviceId) {
       message.textContent = currentLink.snapshotFresh
         ? `Connected to ${currentLink.areaName}. Waiting for the router scan to detect this phone; this page checks again automatically.`
         : `Connected to ${currentLink.areaName}, but the collector's router data is not fresh yet. This page checks again automatically.`;
       return;
     }
-    if (pairedDeviceIds.has(currentLink.deviceId)) {
-      message.textContent = `Already paired on ${currentLink.areaName}. Connect to another router to pair there.`;
+    if (action.type === 'paired') {
+      message.textContent = `This device is paired on ${currentLink.areaName}. It will be linked automatically when another router detects it.`;
+      return;
+    }
+    if (action.type === 'auto-pair') {
+      await pairCurrentDevice(token, currentLink, true);
       return;
     }
     message.textContent = '';
     const button = document.createElement('button');
     button.className = 'secondary pairing-link';
     button.type = 'button';
-    button.textContent = `Pair on ${currentLink.areaName}`;
+    button.textContent = 'Pair this device';
     button.addEventListener('click', () => pairCurrentDevice(token, currentLink));
     linksContainer.append(button);
   } finally {
@@ -387,13 +399,15 @@ async function updateCurrentPairingLink(token) {
   }
 }
 
-async function pairCurrentDevice(token, currentLink) {
+async function pairCurrentDevice(token, currentLink, automatic = false) {
   if (pairingActionInFlight || visitorToken !== token) return;
   pairingActionInFlight = true;
   const linksContainer = $('#pairing-links');
   const message = $('#pairing-message');
   linksContainer.replaceChildren();
-  message.textContent = `Pairing this phone on ${currentLink.areaName}...`;
+  message.textContent = automatic
+    ? `Automatically pairing this device on ${currentLink.areaName}...`
+    : `Pairing this device on ${currentLink.areaName}...`;
   let pairedSuccessfully = false;
   try {
     const response = await fetch(`${currentLink.pairingUrl}/pair?token=${encodeURIComponent(token)}`, {
@@ -416,11 +430,14 @@ async function pairCurrentDevice(token, currentLink) {
     pairedDeviceIds.add(result.deviceId);
     pairingActionVersion += 1;
     const sessionError = saveVisitorSession(visitorRegistration, $('#name').value);
-    message.textContent = `Paired on ${currentLink.areaName}. This button will stay hidden on this router.${sessionError ? ` ${sessionError}` : ''}`;
+    message.textContent = automatic
+      ? `Automatically paired on ${currentLink.areaName}.${sessionError ? ` ${sessionError}` : ''}`
+      : `Paired on ${currentLink.areaName}. New routers will be linked automatically while this QR page is open.${sessionError ? ` ${sessionError}` : ''}`;
     pairedSuccessfully = true;
   } catch (error) {
     if (visitorToken === token) {
-      message.textContent = `Could not pair on ${currentLink.areaName}: ${error.message}`;
+      const action = automatic ? 'Could not automatically pair' : 'Could not pair';
+      message.textContent = `${action} on ${currentLink.areaName}: ${error.message}`;
     }
   } finally {
     pairingActionInFlight = false;
@@ -669,6 +686,7 @@ document.querySelectorAll('.side-nav[data-panel]').forEach((button) => button.ad
   document.querySelectorAll('.admin-panel').forEach((panel) => panel.classList.add('hidden'));
   button.classList.add('active'); $(`#${button.dataset.panel}`).classList.remove('hidden');
   if (button.dataset.panel === 'scanner-panel') startCamera();
+  else stopCamera();
   if (button.dataset.panel === 'records-panel') {
     loadRecords('all')
       .then(() => { $('#records-message').textContent = 'Showing all visit records.'; })
@@ -726,8 +744,10 @@ $('#scan-form').addEventListener('submit', async (event) => {
   catch (error) { $('#scan-message').textContent = error.message; }
 });
 async function startCamera() {
-  if (scannerStarted || scannerStarting) return;
+  scannerShouldRun = true;
+  if (scannerStarted || scannerStarting || scannerStopping) return;
   if (!window.Html5Qrcode) {
+    scannerShouldRun = false;
     $('#scan-message').textContent = 'Camera scanner is still loading. Refresh the page and try again.';
     return;
   }
@@ -744,31 +764,52 @@ async function startCamera() {
         $('#scan-token').value = decodedText;
         try { await recordScan(decodedText); }
         catch (error) { $('#scan-message').textContent = error.message; }
-        try { await qrScanner.stop(); }
-        catch (error) { $('#scan-message').textContent = `Could not stop the camera: ${error.message}`; }
         finally {
-          scannerStarted = false;
-          $('#start-camera').classList.remove('hidden');
+          await stopCamera();
           scanInProgress = false;
         }
       },
       () => {}
     );
     scannerStarted = true;
+    if (!scannerShouldRun) {
+      scannerStarting = false;
+      await stopCamera();
+      return;
+    }
     $('#start-camera').classList.add('hidden');
     $('#scan-message').textContent = 'Camera ready. Point it at the user QR code.';
   } catch (error) {
+    scannerShouldRun = false;
     $('#scan-message').textContent = 'Camera could not open. Allow camera access in the browser, then try again.';
   } finally {
     scannerStarting = false;
+    if (scannerShouldRun && !scannerStarted && !scannerStopping) startCamera();
+  }
+}
+async function stopCamera() {
+  scannerShouldRun = false;
+  if (scannerStarting || scannerStopping || !scannerStarted || !qrScanner) return;
+  scannerStopping = true;
+  scannerStarted = false;
+  try {
+    await qrScanner.stop();
+  } catch (error) {
+    $('#scan-message').textContent = `Could not stop the camera: ${error.message}`;
+  } finally {
+    scannerStopping = false;
+    $('#start-camera').classList.remove('hidden');
+    if (scannerShouldRun && !$('#scanner-panel').classList.contains('hidden')) startCamera();
   }
 }
 $('#start-camera').addEventListener('click', startCamera);
 setInterval(() => {
   if (!$('#dashboard').classList.contains('hidden')) {
     loadActiveUsers().catch(() => {});
-    loadCollectorDevices();
   }
+}, 5000);
+setInterval(() => {
+  if (!$('#dashboard').classList.contains('hidden')) loadCollectorDevices();
 }, 10000);
 restoreVisitorSession();
 api('/api/admin/me').then((result) => { if (result.authenticated) showDashboard(); });

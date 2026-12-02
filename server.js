@@ -49,6 +49,9 @@ app.use(cookieSession({
   sameSite: 'lax',
   secure: process.env.NODE_ENV === 'production'
 }));
+app.get('/vendor/html5-qrcode.min.js', (request, response) => {
+  response.sendFile(path.join(__dirname, 'node_modules', 'html5-qrcode', 'html5-qrcode.min.js'));
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 function getClientIp(request) {
@@ -456,6 +459,10 @@ app.delete('/api/admin/records/:id', requireAdmin, asyncRoute(async (request, re
 
 app.get('*', (request, response) => response.sendFile(path.join(__dirname, 'public', 'index.html')));
 
-app.listen(port, '0.0.0.0', () => {
-  console.log(`QR area tracker running at http://localhost:${port}`);
-});
+if (require.main === module) {
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`QR area tracker running at http://localhost:${port}`);
+  });
+}
+
+module.exports = app;

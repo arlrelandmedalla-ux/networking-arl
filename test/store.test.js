@@ -41,7 +41,10 @@ test('SQLite store supports visitor registration, tracking, records, and admin s
   assert.equal(activeUsers.length, 1);
   assert.equal(activeUsers[0].email, registration.email);
   assert.equal(activeUsers[0].currentArea, 'Library');
-  database.prepare("UPDATE visits SET last_seen_at = datetime('now', '-2 minutes') WHERE daily_key = ?")
+  database.prepare("UPDATE visits SET last_seen_at = datetime('now', '-59 seconds') WHERE daily_key = ?")
+    .run(registration.dailyKey);
+  assert.equal((await store.listActiveUsers(registration.dailyKey))[0].currentArea, 'Library');
+  database.prepare("UPDATE visits SET last_seen_at = datetime('now', '-61 seconds') WHERE daily_key = ?")
     .run(registration.dailyKey);
   const staleUsers = await store.listActiveUsers(registration.dailyKey);
   assert.equal(staleUsers[0].currentArea, 'Disconnected');

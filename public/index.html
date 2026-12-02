@@ -16,7 +16,7 @@
       <div id="welcome-card" class="card user-card">
         <p class="eyebrow">Welcome</p>
         <h2>Continue with your email</h2>
-        <p class="muted">Enter your email address to continue.</p>
+        <p class="muted">Enter your email to continue. You can get your QR code without connecting to a configured router; router Wi-Fi is only needed for automatic area tracking and pairing.</p>
         <form id="email-form">
           <label for="email">Email address</label>
           <input id="email" name="email" type="email" maxlength="254" autocomplete="email" required placeholder="you@example.com">
@@ -37,7 +37,7 @@
           <img id="qr-image" alt="Your daily area QR code">
           <p id="qr-caption"></p>
           <div id="pairing-section" class="pairing-section hidden">
-            <p class="muted">Connect this phone to a router Wi-Fi. Its Pair button appears only when the collector sees the phone and it has not been paired there yet. After pairing, that button stays hidden; it appears for another configured router when you connect there.</p>
+            <p class="muted">Pair this phone once. Keep this visitor QR page open while moving between routers; if another router reports a new device ID, it will be paired automatically. If the page is closed during a move, automatic pairing runs when you reopen it on the new router.</p>
             <div id="pairing-links" class="pairing-links"></div>
             <p id="pairing-message" class="message" role="status"></p>
           </div>
@@ -95,7 +95,7 @@
               </div>
               <div class="card">
                 <div class="table-heading">
-                  <div><h3>Connected-device tracking</h3><p class="muted">Kailangang tumatakbo ang collector sa laptop. Awtomatikong nagre-refresh ang list kada 10 segundo; bagong device muna. I-pair ang phone mula sa visitor QR page sa Wi-Fi ng bawat router.</p></div>
+                  <div><h3>Connected-device tracking</h3><p class="muted">Kailangang tumatakbo ang collector sa laptop. Awtomatikong nagre-refresh ang list kada 10 segundo; bagong device muna. I-pair ang phone nang isang beses sa visitor QR page; awtomatikong ili-link ang susunod na router kapag na-detect ang device.</p></div>
                   <button id="refresh-collector-devices" class="secondary" type="button">Refresh devices</button>
                 </div>
                 <p id="collector-message" class="message collector-message" role="status"></p>
@@ -135,8 +135,9 @@
       </div>
     </section>
   </main>
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+  <script src="/vendor/html5-qrcode.min.js" defer></script>
   <script src="/visitor-session-store.js" defer></script>
+  <script src="/visitor-pairing.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>
