@@ -178,6 +178,16 @@ async function requestJson(baseUrl, secret, route, options = {}) {
   return payload;
 }
 
+function prioritizeRefreshRequests(routers, processedRefreshRequests) {
+  return [...routers].sort((left, right) => {
+    const leftPending = left.refreshRequestId
+      && processedRefreshRequests.get(left.ipAddress) !== left.refreshRequestId;
+    const rightPending = right.refreshRequestId
+      && processedRefreshRequests.get(right.ipAddress) !== right.refreshRequestId;
+    return Number(rightPending) - Number(leftPending);
+  });
+}
+
 function routerUrl(ipAddress) {
   return `http://${ipAddress}/`;
 }
@@ -199,6 +209,7 @@ async function main() {
   const contexts = new Map();
   const pairingSnapshots = new Map();
   const pairingServers = new Map();
+  const processedRefreshRequests = new Map();
   let stopping = false;
   process.once('SIGINT', () => { stopping = true; });
   process.once('SIGTERM', () => { stopping = true; });
@@ -222,6 +233,7 @@ async function main() {
         if (!configuredIps.has(ipAddress)) {
           await context.close();
           contexts.delete(ipAddress);
+          processedRefreshRequests.delete(ipAddress);
         }
       }
       for (const [ipAddress, pairing] of pairingServers) {
@@ -285,7 +297,11 @@ async function main() {
         continue;
       }
 
-      for (const router of routers) {
+      const routersToScan = prioritizeRefreshRequests(routers, processedRefreshRequests);
+      for (const router of routersToScan) {
+        const refreshRequestId = router.refreshRequestId;
+        const refreshRequested = refreshRequestId
+          && processedRefreshRequests.get(router.ipAddress) !== refreshRequestId;
         try {
           let context = contexts.get(router.ipAddress);
           if (!context) {
@@ -310,6 +326,8 @@ async function main() {
           console.log(`${result.areaName}: ${result.deviceCount} connected device(s) recorded.`);
         } catch (error) {
           console.error(`${router.areaName} (${router.ipAddress}) was not updated: ${error.message}`);
+        } finally {
+          if (refreshRequested) processedRefreshRequests.set(router.ipAddress, refreshRequestId);
         }
       }
       await new Promise((resolve) => setTimeout(resolve, interval));
@@ -341,6 +359,7 @@ if (require.main === module) {
 module.exports = {
   normalizeMac,
   isTransientRequestError,
+  prioritizeRefreshRequests,
   parseConnectedRows,
   parseDhcpRows,
   validIpv4

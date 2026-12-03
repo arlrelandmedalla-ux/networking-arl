@@ -285,6 +285,26 @@ app.delete('/api/admin/routers/:id', requireAdmin, asyncRoute(async (request, re
   response.status(204).end();
 }));
 
+app.post('/api/admin/collector/refresh', requireAdmin, asyncRoute(async (request, response) => {
+  if (!collectorTrackingEnabled) {
+    return response.status(503).json({ error: 'Router collector is not configured.' });
+  }
+  const routerIp = String(request.body.routerIp || '').trim();
+  if (!validIpv4(routerIp)) {
+    return response.status(400).json({ error: 'Provide a valid router IPv4 address.' });
+  }
+  try {
+    const store = await storePromise;
+    const requestId = await store.requestRouterRefresh(routerIp);
+    response.status(202).json({ ok: true, requestId });
+  } catch (error) {
+    if (error.code === 'ROUTER_NOT_CONFIGURED') {
+      return response.status(400).json({ error: error.message });
+    }
+    throw error;
+  }
+}));
+
 app.get('/api/collector/config', requireCollector, asyncRoute(async (request, response) => {
   const store = await storePromise;
   response.json({ routers: await store.listRouters() });

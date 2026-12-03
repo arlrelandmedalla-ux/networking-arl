@@ -17,6 +17,13 @@ test('SQLite store supports visitor registration, tracking, records, and admin s
     store.addRouter('192.168.1.25', 'Duplicate'),
     (error) => error.code === 'ROUTER_EXISTS'
   );
+  const refreshRequestId = await store.requestRouterRefresh('192.168.1.25');
+  assert.match(refreshRequestId, /^[0-9a-f-]{36}$/);
+  assert.equal((await store.listRouters())[0].refreshRequestId, refreshRequestId);
+  await assert.rejects(
+    store.requestRouterRefresh('192.168.1.26'),
+    (error) => error.code === 'ROUTER_NOT_CONFIGURED'
+  );
 
   const registration = {
     name: 'Test Visitor',

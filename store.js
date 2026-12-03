@@ -64,6 +64,7 @@ function initializeSqlite(databasePath = process.env.SQLITE_DATABASE_PATH
       area_name TEXT NOT NULL,
       pairing_url TEXT,
       pairing_updated_at TEXT,
+      refresh_request_id TEXT,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS visits (
@@ -105,6 +106,7 @@ function initializeSqlite(databasePath = process.env.SQLITE_DATABASE_PATH
   const routerColumns = database.prepare('PRAGMA table_info(routers)').all().map((column) => column.name);
   if (!routerColumns.includes('pairing_url')) database.exec('ALTER TABLE routers ADD COLUMN pairing_url TEXT');
   if (!routerColumns.includes('pairing_updated_at')) database.exec('ALTER TABLE routers ADD COLUMN pairing_updated_at TEXT');
+  if (!routerColumns.includes('refresh_request_id')) database.exec('ALTER TABLE routers ADD COLUMN refresh_request_id TEXT');
   const visitColumns = database.prepare('PRAGMA table_info(visits)').all().map((column) => column.name);
   if (!visitColumns.includes('legacy_user_id')) database.exec('ALTER TABLE visits ADD COLUMN legacy_user_id INTEGER');
   if (!visitColumns.includes('last_seen_at')) {
@@ -270,7 +272,19 @@ function createSqliteStore(database) {
     },
     async listRouters() {
       return database.prepare(`SELECT id, ip_address AS ipAddress, area_name AS areaName,
-        pairing_url AS pairingUrl, pairing_updated_at AS pairingUpdatedAt FROM routers ORDER BY id`).all();
+        pairing_url AS pairingUrl, pairing_updated_at AS pairingUpdatedAt,
+        refresh_request_id AS refreshRequestId FROM routers ORDER BY id`).all();
+    },
+    async requestRouterRefresh(ipAddress) {
+      const requestId = crypto.randomUUID();
+      const result = database.prepare('UPDATE routers SET refresh_request_id = ? WHERE ip_address = ?')
+        .run(requestId, ipAddress);
+      if (!result.changes) {
+        const error = new Error('The refresh request refers to an unconfigured router.');
+        error.code = 'ROUTER_NOT_CONFIGURED';
+        throw error;
+      }
+      return requestId;
     },
     async updateRouterPairingUrl(ipAddress, pairingUrl) {
       const result = database.prepare(`UPDATE routers SET pairing_url = ?, pairing_updated_at = ?
@@ -700,8 +714,21 @@ async function createFirestoreStore() {
           ipAddress: router.ip_address,
           areaName: router.area_name,
           pairingUrl: router.pairing_url || null,
-          pairingUpdatedAt: router.pairing_updated_at || null
+          pairingUpdatedAt: router.pairing_updated_at || null,
+          refreshRequestId: router.refresh_request_id || null
         }));
+    },
+    async requestRouterRefresh(ipAddress) {
+      const ref = routers.doc(ipAddress);
+      const router = await ref.get();
+      if (!router.exists) {
+        const error = new Error('The refresh request refers to an unconfigured router.');
+        error.code = 'ROUTER_NOT_CONFIGURED';
+        throw error;
+      }
+      const requestId = crypto.randomUUID();
+      await ref.update({ refresh_request_id: requestId });
+      return requestId;
     },
     async updateRouterPairingUrl(ipAddress, pairingUrl) {
       const ref = routers.doc(ipAddress);

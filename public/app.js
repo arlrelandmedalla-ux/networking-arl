@@ -561,14 +561,22 @@ async function loadRouters() {
     routerLink.href = `http://${router.ipAddress}/`;
     routerLink.textContent = router.ipAddress;
     routerLink.title = 'Open router admin in a new Chrome window';
-    routerLink.addEventListener('click', (event) => {
+    routerLink.addEventListener('click', async (event) => {
       event.preventDefault();
       const opened = window.RouterAdmin.openRouterAdminWindow(router.ipAddress);
       if (!opened) {
         $('#router-message').textContent = 'Allow pop-ups for this site to open the router admin window.';
         return;
       }
-      $('#router-message').textContent = '';
+      try {
+        await api('/api/admin/collector/refresh', {
+          method: 'POST',
+          body: JSON.stringify({ routerIp: router.ipAddress })
+        });
+        $('#router-message').textContent = `Router admin opened. A fresh scan for ${router.areaName} was requested; the device list will update after the collector scans it.`;
+      } catch (error) {
+        $('#router-message').textContent = `Router admin opened, but the collector refresh could not be requested: ${error.message}`;
+      }
     });
     strong.append(routerLink);
     label.append(strong, document.createTextNode(` = ${router.areaName}`));

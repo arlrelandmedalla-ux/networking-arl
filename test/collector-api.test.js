@@ -95,6 +95,11 @@ test('authenticated router snapshots update a visitor area without visitor heart
 
   const unauthorized = await api('/api/collector/config');
   assert.equal(unauthorized.response.status, 401);
+  const unauthorizedRefresh = await api('/api/admin/collector/refresh', {
+    method: 'POST',
+    body: { routerIp: '192.168.2.1' }
+  });
+  assert.equal(unauthorizedRefresh.response.status, 401);
   const login = await api('/api/admin/login', {
     method: 'POST',
     body: { email: 'admin@example.com', password: 'test-password' }
@@ -209,6 +214,23 @@ test('authenticated router snapshots update a visitor area without visitor heart
     body: { ipAddress: '192.168.3.1', areaName: 'Area 2' }
   });
   assert.equal(secondRouter.response.status, 201);
+  const refreshRequest = await api('/api/admin/collector/refresh', {
+    method: 'POST',
+    cookie,
+    body: { routerIp: '192.168.3.1' }
+  });
+  assert.equal(refreshRequest.response.status, 202);
+  assert.equal(refreshRequest.data.ok, true);
+  assert.match(refreshRequest.data.requestId, /^[0-9a-f-]{36}$/);
+  const collectorConfig = await api('/api/collector/config', { secret: collectorSecret });
+  assert.equal(collectorConfig.data.routers.find((router) => router.ipAddress === '192.168.3.1').refreshRequestId,
+    refreshRequest.data.requestId);
+  const invalidRefresh = await api('/api/admin/collector/refresh', {
+    method: 'POST',
+    cookie,
+    body: { routerIp: '192.168.3.99' }
+  });
+  assert.equal(invalidRefresh.response.status, 400);
   const secondPairingUrl = await api('/api/collector/pairing-urls', {
     method: 'POST',
     secret: collectorSecret,

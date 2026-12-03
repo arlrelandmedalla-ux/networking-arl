@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
   isTransientRequestError,
+  prioritizeRefreshRequests,
   parseConnectedRows,
   parseDhcpRows,
   validIpv4
@@ -12,6 +13,22 @@ test('collector retries transient API failures but not configuration or authenti
   assert.equal(isTransientRequestError(Object.assign(new Error('Unavailable'), { status: 503 })), true);
   assert.equal(isTransientRequestError(Object.assign(new Error('Unauthorized'), { status: 401 })), false);
   assert.equal(isTransientRequestError(new TypeError('Invalid URL')), false);
+});
+
+test('collector prioritizes each newly requested router refresh once', () => {
+  const routers = [
+    { ipAddress: '192.168.2.1', refreshRequestId: null },
+    { ipAddress: '192.168.3.1', refreshRequestId: 'refresh-2' }
+  ];
+
+  assert.deepEqual(
+    prioritizeRefreshRequests(routers, new Map()).map((router) => router.ipAddress),
+    ['192.168.3.1', '192.168.2.1']
+  );
+  assert.deepEqual(
+    prioritizeRefreshRequests(routers, new Map([['192.168.3.1', 'refresh-2']])).map((router) => router.ipAddress),
+    ['192.168.2.1', '192.168.3.1']
+  );
 });
 
 test('collector joins live router devices to DHCP MACs without exposing raw MAC addresses', () => {
