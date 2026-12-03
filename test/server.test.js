@@ -96,6 +96,10 @@ test('HTTP API persists SQLite data and admin session across server restarts', a
   assert.match(scannerScript.headers.get('content-type'), /javascript/);
   assert.ok((await scannerScript.text()).length > 10000);
 
+  const routerAdminScript = await fetch(`${baseUrl}/router-admin.js`);
+  assert.equal(routerAdminScript.status, 200);
+  assert.match(routerAdminScript.headers.get('content-type'), /javascript/);
+
   const invalidAccess = await api('/api/access', {
     method: 'POST',
     body: { email: 'not-an-email' }

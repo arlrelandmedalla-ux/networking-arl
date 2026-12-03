@@ -546,8 +546,35 @@ $('#router-inputs').addEventListener('click', (event) => {
 async function loadRouters() {
   const routers = await api('/api/admin/routers'); $('#router-list').innerHTML = '';
   routers.forEach((router) => {
-    const item = document.createElement('li'); item.innerHTML = `<span><strong>${router.ipAddress}</strong> = ${router.areaName}</span><button data-id="${router.id}">Remove</button>`;
-    item.querySelector('button').addEventListener('click', async () => { await api(`/api/admin/routers/${router.id}`, { method: 'DELETE' }); loadRouters(); }); $('#router-list').append(item);
+    const item = document.createElement('li');
+    const label = document.createElement('span');
+    const strong = document.createElement('strong');
+    const routerLink = document.createElement('a');
+    routerLink.className = 'router-admin-link';
+    routerLink.href = `http://${router.ipAddress}/`;
+    routerLink.textContent = router.ipAddress;
+    routerLink.title = 'Open router admin in a new Chrome window';
+    routerLink.addEventListener('click', (event) => {
+      event.preventDefault();
+      const opened = window.RouterAdmin.openRouterAdminWindow(router.ipAddress);
+      if (!opened) {
+        $('#router-message').textContent = 'Allow pop-ups for this site to open the router admin window.';
+        return;
+      }
+      $('#router-message').textContent = '';
+    });
+    strong.append(routerLink);
+    label.append(strong, document.createTextNode(` = ${router.areaName}`));
+    const removeButton = document.createElement('button');
+    removeButton.type = 'button';
+    removeButton.dataset.id = router.id;
+    removeButton.textContent = 'Remove';
+    removeButton.addEventListener('click', async () => {
+      await api(`/api/admin/routers/${router.id}`, { method: 'DELETE' });
+      loadRouters();
+    });
+    item.append(label, removeButton);
+    $('#router-list').append(item);
   });
 }
 async function loadCollectorDevices() {
