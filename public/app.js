@@ -332,15 +332,16 @@ function routerConnectionMessage() {
   return `Connect this phone to ${routerNames}, then return to this page. The pairing option appears after the router detects it.`;
 }
 
-async function updateCurrentPairingLink(token) {
+async function updateCurrentPairingLink(token, userInitiated = false) {
   if (pairingDetectionInFlight || pairingActionInFlight || visitorToken !== token || !pairingLinks.length) return;
   pairingDetectionInFlight = true;
   const linksContainer = $('#pairing-links');
   const message = $('#pairing-message');
+  if (userInitiated) message.textContent = 'Checking access to the local router...';
   try {
     const checks = await Promise.all(pairingLinks.map(async (item) => {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1500);
+      const timeout = setTimeout(() => controller.abort(), userInitiated ? 30000 : 15000);
       try {
         const response = await fetch(`${item.pairingUrl}/status`, {
           cache: 'no-store',
@@ -370,7 +371,13 @@ async function updateCurrentPairingLink(token) {
       || checks.find(Boolean);
     linksContainer.replaceChildren();
     if (!currentLink) {
-      message.textContent = `${routerConnectionMessage()} Allow local-network access if your browser asks.`;
+      message.textContent = 'Could not reach the local pairing service. In Chrome, update the browser and allow Local network access for networking-g2.vercel.app in site settings. Make sure the phone and collector laptop can communicate on the router Wi-Fi, then retry.';
+      const retryButton = document.createElement('button');
+      retryButton.className = 'secondary pairing-link';
+      retryButton.type = 'button';
+      retryButton.textContent = 'Retry connection';
+      retryButton.addEventListener('click', () => updateCurrentPairingLink(token, true));
+      linksContainer.append(retryButton);
       return;
     }
     if (action.type === 'waiting' || !currentLink.deviceDetected || !currentLink.deviceId) {
