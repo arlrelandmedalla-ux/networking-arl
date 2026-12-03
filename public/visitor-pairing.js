@@ -1,8 +1,11 @@
 function getPairingAction(checks, pairedDeviceIds) {
-  const link = checks.find((item) => item?.deviceDetected && item.deviceId);
-  if (!link) return { type: 'waiting', link: null };
-  if (pairedDeviceIds.has(link.deviceId)) return { type: 'paired', link };
-  return { type: pairedDeviceIds.size ? 'auto-pair' : 'pair', link };
+  const detectedLinks = checks.filter((item) => item?.deviceDetected && item.deviceId);
+  const unpairedLink = detectedLinks.find((item) => !pairedDeviceIds.has(item.deviceId));
+  if (unpairedLink) {
+    return { type: pairedDeviceIds.size ? 'auto-pair' : 'pair', link: unpairedLink };
+  }
+  if (detectedLinks.length) return { type: 'paired', link: detectedLinks[0] };
+  return { type: 'waiting', link: null };
 }
 
 const visitorPairing = { getPairingAction };
